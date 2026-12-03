@@ -658,7 +658,8 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
     return canvas;
 }
 
-export async function downloadFramePoster(track: FrameTrack, design: FrameDesign, language: 'zh' | 'en' = 'zh', outputLongEdge = FRAME_POSTER_DEFAULT_LONG_EDGE): Promise<void> {
+/** Create the full-resolution printable image for downloading or displaying. */
+export async function createFramePosterImage(track: FrameTrack, design: FrameDesign, language: 'zh' | 'en' = 'zh', outputLongEdge = FRAME_POSTER_DEFAULT_LONG_EDGE): Promise<{ blob: Blob; fileName: string }> {
     let mapReady = false;
     let contoursReady = !design.showContours;
     const canvas = await renderFramePoster(track, design, {
@@ -671,11 +672,17 @@ export async function downloadFramePoster(track: FrameTrack, design: FrameDesign
     if (!contoursReady) throw new Error('FRAME_CONTOURS_UNAVAILABLE');
     const rawBlob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error('FRAME_EXPORT_FAILED')), 'image/png'));
     const blob = await setFramePngResolution(rawBlob);
+    const format = design.posterRatio?.replace(':', 'x') ?? design.size;
+    const fileName = `${(design.title || track.name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 90) || 'route'}-${format}-300dpi.png`;
+    return { blob, fileName };
+}
+
+export async function downloadFramePoster(track: FrameTrack, design: FrameDesign, language: 'zh' | 'en' = 'zh', outputLongEdge = FRAME_POSTER_DEFAULT_LONG_EDGE): Promise<void> {
+    const { blob, fileName } = await createFramePosterImage(track, design, language, outputLongEdge);
     const url = URL.createObjectURL(blob);
     try {
         const anchor = document.createElement('a');
-        const format = design.posterRatio?.replace(':', 'x') ?? design.size;
-        anchor.download = `${(design.title || track.name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 90) || 'route'}-${format}-300dpi.png`;
+        anchor.download = fileName;
         anchor.href = url;
         document.body.appendChild(anchor);
         anchor.click();

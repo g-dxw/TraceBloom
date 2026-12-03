@@ -23,6 +23,7 @@
     import FramePreview from '$lib/components/route-frame/frame-preview.svelte';
     import PosterPreview from '$lib/components/route-frame/poster-preview.svelte';
     import CreatorDialogs from '$lib/components/route-frame/creator-dialogs.svelte';
+    import SaveImageDialog from '$lib/components/route-frame/save-image-dialog.svelte';
     import { createSampleTrack, getFrameDisplayDurationSeconds } from '$lib/route-frame/track';
     import { readFrameTrackFile } from '$lib/route-frame/track-file';
     import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
@@ -30,7 +31,7 @@
     import { simplifyFrameDisplayTrack } from '$lib/route-frame/display';
     import { resolveFrameElevation } from '$lib/route-frame/terrain';
     import { formatFrameJourneySubtitle, getFrameJourneyAnchor, getFrameJourneyDates, type FrameJourneyLocation } from '$lib/route-frame/journey';
-    import { downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
+    import { createFramePosterImage, downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
     import { FRAME_POSTER_PRESETS, FRAME_POSTER_DEFAULT_LONG_EDGE, FRAME_POSTER_MIN_LONG_EDGE, FRAME_POSTER_MAX_LONG_EDGE, getFramePosterPixelDimensions } from '$lib/route-frame/canvas';
     import { CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, getFrameTheme } from '$lib/route-frame/themes';
     import { localePreferenceCookie } from '$lib/i18n/preference';
@@ -114,6 +115,13 @@
     let purchaseOpen = $state(false);
     let aboutOpen = $state(false);
     let exportNotice: 'success' | 'error' | null = $state(null);
+    let saveImage = $state<{ src: string; fileName: string } | null>(null);
+    let exportReturnFocus = $state<HTMLElement | undefined>();
+    $effect(() => {
+        if (exportNotice !== 'success') return;
+        const timeout = setTimeout(() => { exportNotice = null; }, 4_000);
+        return () => clearTimeout(timeout);
+    });
     type MapStatus = 'loading' | 'ready' | 'unavailable' | 'off';
     let mapStatus = $state<MapStatus>('loading');
     let contourStatus = $state<FrameContourStatus>('off');
@@ -515,14 +523,28 @@
         invalidateBackground();
     }
 
-    async function exportImage() {
+    async function exportImage(event: MouseEvent) {
         if (outputMode !== 'poster' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || importing || photoImporting) return;
+        exportReturnFocus = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
         exportState = 'poster';
         exportNotice = null;
+        saveImage = null;
         try {
             await document.fonts.ready;
-            await downloadFramePoster(track, { ...flatDesign }, language, posterLongEdge);
-            exportNotice = 'success';
+            if (/MicroMessenger/i.test(navigator.userAgent)) {
+                const image = await createFramePosterImage(track, { ...flatDesign }, language, posterLongEdge);
+                const src = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('FRAME_EXPORT_FAILED'));
+                    reader.onerror = () => reject(new Error('FRAME_EXPORT_FAILED'));
+                    reader.onabort = () => reject(new Error('FRAME_EXPORT_FAILED'));
+                    reader.readAsDataURL(image.blob);
+                });
+                saveImage = { src, fileName: image.fileName };
+            } else {
+                await downloadFramePoster(track, { ...flatDesign }, language, posterLongEdge);
+                exportNotice = 'success';
+            }
         } catch {
             exportNotice = 'error';
         } finally {
@@ -942,7 +964,7 @@
                         <Button class="export-button" data-testid="purchase-frame" aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={18} aria-hidden="true" />{$_('route-frame-purchase-frame')}</Button>
                     {/if}
                 </div>
-                {#if exportNotice}<p class="export-message" class:error={exportNotice === 'error'} role="status">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
+                {#if exportNotice}<p class="export-message" class:error={exportNotice === 'error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
             </footer>
         </aside>
         {/if}
@@ -995,7 +1017,7 @@
                 <Button size="icon" class="mobile-download" data-testid="purchase-frame" aria-label={$_('route-frame-purchase-frame')} aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={25} strokeWidth={2.2} aria-hidden="true" /></Button>
             {/if}
         </nav>
-        {#if exportNotice}<p class="mobile-export-message" class:error={exportNotice === 'error'} role="status">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
+        {#if exportNotice}<p class="mobile-export-message" class:error={exportNotice === 'error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
         <Sheet.Root bind:open={mobileSettingsOpen}>
             <Sheet.Content side="bottom" id="mobile-settings-sheet" data-testid="mobile-settings-sheet" class="mobile-settings-sheet" showCloseButton={false} aria-describedby={undefined} onCloseAutoFocus={(event) => { event.preventDefault(); if (mobileReturnFocus?.isConnected) mobileReturnFocus.focus(); }}>
                 <Sheet.Header class="mobile-sheet-header">
@@ -1009,6 +1031,7 @@
         </Sheet.Root>
     {/if}
     <CreatorDialogs bind:purchaseOpen bind:aboutOpen />
+    <SaveImageDialog bind:image={saveImage} returnFocus={exportReturnFocus} />
     <div id="route-frame-portals"></div>
 </div>
 </BitsConfig>
