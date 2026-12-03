@@ -1,0 +1,29 @@
+[Unit]
+Description=TraceBloom route poster service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tracebloom
+Group=tracebloom
+WorkingDirectory=/srv/apps/tracebloom/current
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=18580
+Environment=ORIGIN=https://trace-bloom.cqaiclub.online
+Environment=NODE_OPTIONS=--max-old-space-size=256
+EnvironmentFile=/etc/tracebloom/tracebloom.env
+ExecStart=/srv/apps/tracebloom/runtime/node/bin/node build/index.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,96 @@
+{
+  "name": "Gulangyu map snapshot",
+  "acquiredAt": "2026-12-02",
+  "sourceTileJSON": "https://tiles.openfreemap.org/planet",
+  "upstreamTileTemplate": "https://tiles.openfreemap.org/planet/20261122_124456_pt/{z}/{x}/{y}.pbf",
+  "scheme": "xyz",
+  "zoom": 14,
+  "tileBounds": {
+    "minX": 13564,
+    "maxX": 13566,
+    "minY": 7043,
+    "maxY": 7045
+  },
+  "attribution": "OpenFreeMap \u00b7 \u00a9 OpenMapTiles \u00b7 \u00a9 OpenStreetMap contributors (ODbL)",
+  "dataLicense": "OpenStreetMap data: ODbL 1.0. OpenMapTiles schema: BSD/CC-BY.",
+  "licenseUrls": [
+    "https://www.openstreetmap.org/copyright",
+    "https://openmaptiles.org/schema/",
+    "https://openfreemap.org/"
+  ],
+  "notes": "Unmodified public OpenFreeMap vector tiles, bundled for the default original Gulangyu example. Not sourced from the reference website.",
+  "tiles": [
+    {
+      "z": 14,
+      "x": 13564,
+      "y": 7043,
+      "path": "/route-frame/maps/gulangyu/14-13564-7043.pbf",
+      "bytes": 43574,
+      "sha256": "fa28627cdf1675912963c49a8b6e57e4330f7b7be150d8e983b0ec031ff1415c"
+    },
+    {
+      "z": 14,
+      "x": 13564,
+      "y": 7044,
+      "path": "/route-frame/maps/gulangyu/14-13564-7044.pbf",
+      "bytes": 28985,
+      "sha256": "097074026214ed413315d03e959e6d90183d32e831a28e8bc274b395fe518d0b"
+    },
+    {
+      "z": 14,
+      "x": 13564,
+      "y": 7045,
+      "path": "/route-frame/maps/gulangyu/14-13564-7045.pbf",
+      "bytes": 4269,
+      "sha256": "bc8c51ce285ff5f8daabb6ca5a341501c8af5869a5e6d571b8f3f599b3aae985"
+    },
+    {
+      "z": 14,
+      "x": 13565,
+      "y": 7043,
+      "path": "/route-frame/maps/gulangyu/14-13565-7043.pbf",
+      "bytes": 107585,
+      "sha256": "c49922b9adc8ad58f91104a469c5fe09ed27c7f78e4d47e3ed199eb75ed2aeb5"
+    },
+    {
+      "z": 14,
+      "x": 13565,
+      "y": 7044,
+      "path": "/route-frame/maps/gulangyu/14-13565-7044.pbf",
+      "bytes": 71066,
+      "sha256": "19acbd906c69d3e49375c6fd63d6459bb6825cccd03765709314d5babda06e9b"
+    },
+    {
+      "z": 14,
+      "x": 13565,
+      "y": 7045,
+      "path": "/route-frame/maps/gulangyu/14-13565-7045.pbf",
+      "bytes": 2735,
+      "sha256": "9ba1cc3bfa35ec825fbb3aff2d3a1f2fd0bf8f281ae297491fb8cc9f6e88f94c"
+    },
+    {
+      "z": 14,
+      "x": 13566,
+      "y": 7043,
+      "path": "/route-frame/maps/gulangyu/14-13566-7043.pbf",
+      "bytes": 53380,
+      "sha256": "864a96d36be2d7724184c9628740f98d87ef34ef981dacf5c35384b30189a0ee"
+    },
+    {
+      "z": 14,
+      "x": 13566,
+      "y": 7044,
+      "path": "/route-frame/maps/gulangyu/14-13566-7044.pbf",
+      "bytes": 39835,
+      "sha256": "8ac8f0abe536fdc6ac5d25a8d255f9263c4411333fc06c04f00024a0d4ae9ffa"
+    },
+    {
+      "z": 14,
+      "x": 13566,
+      "y": 7045,
+      "path": "/route-frame/maps/gulangyu/14-13566-7045.pbf",
+      "bytes": 2038,
+      "sha256": "e6f4577028839cfe1fc3e29f3a9a6b42ed3d3ffef0507d12578313200cbeb8c7"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "name": "Gulangyu real terrain sample",
+  "acquiredAt": "2026-12-02",
+  "projection": "EPSG:3857",
+  "width": 320,
+  "height": 480,
+  "world": {
+    "left": 0.8279195647297188,
+    "right": 0.827983036937897,
+    "top": 0.42988211618850025,
+    "bottom": 0.42997365446171865
+  },
+  "encoding": "int16-le-decimetres",
+  "dataFile": "elevation-dm.bin",
+  "bytes": 307200,
+  "sha256": "3fb56608b40844eb13b84b6bdc5fbf4f4a37d40acd81a67816bf564b05a6c2fc",
+  "source": "Mapzen Terrain Tiles / AWS Open Data",
+  "sourceFormat": "Terrarium PNG",
+  "sourceZoom": 14,
+  "sourceTiles": [
+    {
+      "z": 14,
+      "x": 13564,
+      "y": 7043,
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/14/13564/7043.png",
+      "sha256": "4e99f75546592ba341dd0467c210c69946a158bb90bd46296bff7ef2d7308cf9",
+      "bytes": 54348
+    },
+    {
+      "z": 14,
+      "x": 13564,
+      "y": 7044,
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/14/13564/7044.png",
+      "sha256": "7857b656abfbc19695ba0d88ab327e74b541ea45d42cfa6973cd7ba045f18855",
+      "bytes": 18342
+    },
+    {
+      "z": 14,
+      "x": 13565,
+      "y": 7043,
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/14/13565/7043.png",
+      "sha256": "6949861ac86eced9d4fa29ee0131bcce3d58c3333d45cf159c4d02f19ed3f2a7",
+      "bytes": 75705
+    },
+    {
+      "z": 14,
+      "x": 13565,
+      "y": 7044,
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/14/13565/7044.png",
+      "sha256": "e808105075df3c26809442cbcbc2e38d5728ddee76f0b7cedeb1fca0f148215d",
+      "bytes": 39231
+    }
+  ],
+  "attribution": "Terrain Tiles (Mapzen, AWS Open Data); global SRTM / GMTED2010 courtesy of USGS; ETOPO1 courtesy of NOAA",
+  "attributionDocument": "/route-frame/terrain/attribution.md",
+  "sourceDocumentation": [
+    "https://github.com/tilezen/joerd/blob/master/docs/formats.md",
+    "https://github.com/tilezen/joerd/blob/master/docs/attribution.md"
+  ],
+  "processing": "Raw Terrarium elevation decoded without image colour management, bilinearly resampled to an EPSG:3857 regular grid and rounded to 0.1 metre. No invented or route-extrapolated heights. Covers all default poster compositions and both A4/A3 sizes with a small margin.",
+  "rangeMetres": {
+    "minimum": -11.4,
+    "maximum": 61.7
+  }
+}

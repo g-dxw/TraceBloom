@@ -1,0 +1,177 @@
+<h1 align="center">TraceBloom</h1>
+
+<p align="center">
+  <strong>Turn your journeys into posters.</strong>
+</p>
+
+<p align="center">
+  Hiking · Cycling · City walks · Travel keepsakes
+</p>
+
+<p align="center">
+  <strong>English</strong> | <a href="README_CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="https://trace-bloom.cqaiclub.online">Live demo</a> ·
+  <a href="#gallery">Gallery</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#local-development">Local development</a> ·
+  <a href="#deployment">Deployment</a>
+</p>
+
+TraceBloom is a browser-based tool for creating route posters and 3D frame renders. Import a GPX, TCX, KML, or KMZ file, combine your route with maps, photos, contour lines, and color themes, and turn an activity into something you can share, print, or keep.
+
+No account is required. A built-in Gulangyu sample route lets you try the editor right away.
+
+## Gallery
+
+These are actual exports. Click an image to view a larger preview.
+
+| Yuzhong's 17 Gates, Chongqing | Hongyan Dongzhai Loop, Jiangjin | Hongyan Dongzhai Loop, Jiangjin | Jinshan Lake Loop, Nanchuan |
+| :---: | :---: | :---: | :---: |
+| <a href="docs/assets/examples/chongqing-yuzhong-dark.webp"><img src="docs/assets/examples/chongqing-yuzhong-dark.webp" alt="Flat poster of Chongqing Yuzhong's 17 gates, nine open and eight closed, with a dark vector map and orange route" width="190" /></a> | <a href="docs/assets/examples/jiangjin-hongyandongzhai-photo.webp"><img src="docs/assets/examples/jiangjin-hongyandongzhai-photo.webp" alt="Hongyan Dongzhai Loop in Jiangjin with a photo background and orange route" width="190" /></a> | <a href="docs/assets/examples/jiangjin-hongyandongzhai-contours.webp"><img src="docs/assets/examples/jiangjin-hongyandongzhai-contours.webp" alt="Hongyan Dongzhai Loop in Jiangjin with orange contour lines and terrain shading" width="190" /></a> | <a href="docs/assets/examples/nanchuan-jinshan-lake.webp"><img src="docs/assets/examples/nanchuan-jinshan-lake.webp" alt="Jinshan Lake Loop in Nanchuan with a light map and orange route" width="190" /></a> |
+| Dark vector map · Orange route | Photo background · Orange route | Orange contours · Terrain shading | Light map · Orange route |
+
+| Gulangyu, Xiamen | Gulangyu, Xiamen | Gulangyu, Xiamen | Yuzhong, Chongqing |
+| :---: | :---: | :---: | :---: |
+| <a href="docs/assets/examples/gulangyu-dark.webp"><img src="docs/assets/examples/gulangyu-dark.webp" alt="Gulangyu route poster with a dark vector map and white route" width="190" /></a> | <a href="docs/assets/examples/xiamen-gulangyu-satellite.webp"><img src="docs/assets/examples/xiamen-gulangyu-satellite.webp" alt="Gulangyu route poster with satellite imagery and a white route" width="190" /></a> | <a href="docs/assets/examples/gulangyu-lavender.webp"><img src="docs/assets/examples/gulangyu-lavender.webp" alt="Gulangyu route poster in lavender" width="190" /></a> | <a href="docs/assets/examples/chongqing-yuzhong-frame.webp"><img src="docs/assets/examples/chongqing-yuzhong-frame.webp" alt="Chongqing Yuzhong route with a dark map and black 3D frame" width="190" /></a> |
+| Dark vector map · White route | Satellite imagery · White route | Lavender palette | 3D frame |
+
+The repository uses compressed WebP previews with the original aspect ratios and full compositions preserved. For printing, use the original PNG exported from the editor.
+
+## Features
+
+- **Import your own routes** — Open or drag and drop GPX / TCX / KML / KMZ files.
+- **28 color themes** — Switch between light minimal styles, dark maps, and warm outdoor palettes with live previews.
+- **Map, satellite, and photo backgrounds** — Adjust vector map contrast and satellite opacity, or add a local JPEG / PNG / WebP photo with saturation and opacity controls.
+- **Contours and terrain** — Add contour lines and terrain shading, or preview 3D terrain built from real elevation data in frame mode.
+- **Editable text** — Customize titles, subtitles, and text-area gradient overlays. Manual edits to an automatically generated subtitle are preserved.
+- **Activity statistics and elevation profiles** — Show distance, moving time, pace, and elevation gain, or hide the statistics section.
+- **Flat posters and 3D frames** — Choose an output mode, set a custom poster resolution, and export as PNG.
+- **English and Chinese interface** — Edit and preview on desktop or mobile browsers.
+
+### Output options
+
+| | Flat poster | 3D frame |
+| --- | --- | --- |
+| Composition | Route, map, photo, contours, and activity statistics | Frame render with a raised route and optional 3D terrain |
+| Aspect ratio / size | 3:4, 4:3, 16:9, 9:16, 1:1, 2:3, 3:2, 4:5, 5:4 | A4 / A3 frame layouts |
+| Controls | Linked width and height; long edge from 600–6000 px, default 3600 px | Black / oak / white frames; front / perspective / side views; drag to adjust |
+| Export | PNG with 300 DPI metadata | PNG of the selected view, up to 2800 px tall |
+
+## Getting started
+
+1. **Import a route** — Export a track file from your activity or mapping app, or try the built-in Gulangyu sample.
+2. **Choose a style** — Pick a theme and background, then add contours, terrain, or a photo as needed.
+3. **Refine the design** — Edit the title and subtitle, set the poster ratio and resolution, or switch to a frame view.
+4. **Export a PNG** — Check the preview and download your design for sharing or printing.
+
+Track files are limited to 20 MB and 50,000 points. KMZ import reads the KML track inside the archive without loading externally linked resources.
+
+## Data and privacy
+
+Tracks and photos are parsed, processed, and rendered in your browser. Original files are not uploaded to the server.
+
+Maps, terrain, automatic place names, and satellite imagery still require external data requests as needed. Vector maps come from OpenFreeMap, and elevation data comes from public Terrarium tiles. Place lookup sends a single representative coordinate rounded to three decimal places to Nominatim through the server. Satellite tiles are also fetched through a server proxy. Map and elevation requests reveal the area containing the route.
+
+Statistics are calculated separately from the displayed route. Moving time from the file takes priority and is estimated only when missing. File elevations are preserved, with terrain data used to fill gaps. Display simplification and smoothing do not change activity statistics.
+
+## Local development
+
+Requires **Node.js 22.12.0 or later** and npm. From the project directory, run:
+
+```sh
+npm ci
+npm run dev
+```
+
+Open [http://127.0.0.1:5180/](http://127.0.0.1:5180/). The compatibility path `/tools/route-frame` redirects to the home page.
+
+### Available commands
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the development server on port 5180 |
+| `npm run check` | Run Svelte and TypeScript checks |
+| `npm test` | Run unit tests |
+| `npm run build` | Build for production |
+| `npm run preview` | Preview the production build on port 5181 |
+| `npm start` | Start the production Node server |
+| `npm run test:e2e` | Run Playwright browser tests |
+
+Browser tests require an already running app and use port 5180 by default. Install Chromium before the first run if needed. To test the preview server on port 5181:
+
+```sh
+npx playwright install chromium
+TRACEBLOOM_TEST_BASE_URL=http://127.0.0.1:5181 npm run test:e2e
+```
+
+### Environment variables
+
+Basic maps, the sample route, poster creation, and the EOX satellite fallback do not require an API key. To customize services or enable additional satellite sources, copy the example configuration:
+
+```sh
+cp .env.example .env
+```
+
+| Variable | Description |
+| --- | --- |
+| `NOMINATIM_URL` | Optional place lookup service URL; defaults to public Nominatim |
+| `TIANDITU_KEY` | Optional Tianditu satellite imagery for routes in the China region; server-only key |
+| `ARCGIS_API_KEY` | Optional Esri World Imagery for higher-detail global satellite imagery; server-only ArcGIS API key with basemap tiles access |
+| `ORIGIN` | Public production URL, such as `https://your-domain.example` |
+| `HOST` | Node server listening address |
+| `PORT` | Node server listening port |
+
+Satellite sources are selected from the route's map area. Tianditu is preferred for the China region when configured; overseas routes use configured Esri imagery, then fall back to **EOX Sentinel-2 cloudless 2016** without a key. EOX also provides the fallback when other sources fail. Source changes apply to the complete map, and preview and PNG exports retain the actual source attribution.
+
+The EOX fallback is a roughly 10 m historical mosaic, so it has less fine detail than high-resolution imagery. The pinned 2016 layer permits commercial use under **CC BY 4.0**; newer free EOX layers have different, non-commercial terms and are not used here. Its public endpoints are subject to fair use and provide no availability guarantee. See the [EOX usage and attribution terms](https://cloudless.eox.at/documentation/faq). Esri requires your own key and remains subject to [ArcGIS Location Platform quotas and pricing](https://developers.arcgis.com/pricing/).
+
+## Deployment
+
+The project uses SvelteKit's `adapter-node` and can run on a server with Node.js:
+
+```sh
+npm ci
+npm run build
+HOST=127.0.0.1 PORT=5180 ORIGIN=https://your-domain.example npm start
+```
+
+Replace `ORIGIN` with your actual public URL and point your reverse proxy to the Node service. `npm start` automatically loads `.env` from the current directory. Environment variables can also be supplied by your process manager or deployment platform.
+
+This repository also includes a GitHub Actions workflow that builds and deploys pushes to `main`. See [docs/deployment.md](docs/deployment.md) for the systemd, Nginx, and deployment account setup.
+
+## Stack and structure
+
+TraceBloom is a standalone **SvelteKit / Svelte 5 / TypeScript** application using **Tailwind CSS, shadcn-svelte, Canvas 2D, and Three.js**. It was extracted from VoyageTrack's poster tool and can be installed, run, and deployed independently of the neighboring project, a database, or an account service.
+
+```text
+src/
+├── routes/+page.svelte          # Editor interface
+├── routes/tools/route-frame/    # Compatibility route, place lookup, and satellite APIs
+└── lib/
+    ├── route-frame/            # Track parsing, statistics, maps, terrain, and poster rendering
+    ├── components/route-frame/ # Three.js frame and terrain previews
+    ├── components/ui/          # shadcn-svelte components
+    ├── models/gpx/             # Core track statistics algorithms
+    └── server/                 # Place lookup and satellite tile proxy
+static/
+├── route-frame/                # Bundled map and terrain data, attribution
+└── fonts/                      # Fonts and their licenses
+docs/assets/examples/           # README gallery previews
+```
+
+See [docs/migration.md](docs/migration.md) for migration scope and provenance.
+
+## Acknowledgments and license
+
+- **VoyageTrack** — Source of the route poster, frame, and statistics implementation.
+- **[maptoposter-online](https://github.com/ianho7/maptoposter-online)** — Reference for color themes and this README's presentation. Adapted themes retain their [MIT license](static/route-frame/licenses/maptoposter-online-MIT.txt).
+- **OpenStreetMap / OpenFreeMap** — Vector map data and services; **Nominatim** — Place lookup.
+- **Tianditu / Esri World Imagery / EOX Sentinel-2 cloudless 2016** — Satellite imagery. EOX imagery contains modified Copernicus Sentinel data and retains its CC BY 4.0 attribution in previews and exports.
+- **Terrain Tiles / Terrarium** — Elevation data. See the [data sources](static/route-frame/terrain/README.md) and [attribution](static/route-frame/terrain/attribution.md).
+- **Big Shoulders / IBM Plex Sans** — Fonts with their respective [OFL](static/fonts/route-frame/OFL-BigShoulders.txt) and [OFL](static/fonts/IBMPlexSans/OFL.txt) licenses.
+
+This project is licensed under **AGPL-3.0-only**. See [LICENSE](LICENSE). Maps, imagery, terrain, and fonts remain subject to their respective licenses and attribution requirements.
