@@ -31,14 +31,15 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - name: Check standalone production runtime
+        run: node deploy/smoke-release.mjs
 
       - name: Package production release
         shell: bash
         run: |
           set -euo pipefail
           printf '%s\n' "$GITHUB_SHA" > REVISION
-          npm prune --omit=dev --ignore-scripts
-          tar -czf "$RUNNER_TEMP/release.tar.gz" build node_modules package.json package-lock.json REVISION
+          tar -czf "$RUNNER_TEMP/release.tar.gz" build package.json package-lock.json REVISION
 
       - uses: actions/upload-artifact@v7.0.2
         with:

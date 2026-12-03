@@ -4,17 +4,16 @@ GitHub Actions deploys `main` to `cqaiclubOnline` at `https://trace-bloom.cqaicl
 
 ## Build and release
 
-`.github/workflows/deploy.yml` uses Ubuntu 22.04 and Node.js 24.18.0 to run `npm ci`, `npm run check`, `npm test`, and `npm run build`. It records the commit in `REVISION`, removes development dependencies with `npm prune --omit=dev --ignore-scripts`, and packages only:
+`.github/workflows/deploy.yml` uses Ubuntu 22.04 and Node.js 24.18.0 to run `npm ci`, `npm run check`, `npm test`, and `npm run build`. Vite's `ssr.noExternal: true` inlines server dependencies into the build. CI then copies the build and package files to an isolated temporary directory without `node_modules`, starts the server there, and checks the home page and imagery sources endpoint. It records the commit in `REVISION` and packages only:
 
 ```text
 build/
-node_modules/
 package.json
 package-lock.json
 REVISION
 ```
 
-The archive contains no `.env`. A GitHub Actions artifact is retained for seven days. The server receives the archive over SSH and does not build the application or run npm. Production dependencies are created on the Linux runner, so the server must have a compatible Linux architecture and Node.js runtime.
+The archive contains no `.env` or `node_modules`, and packaging does not run `npm prune`. A GitHub Actions artifact is retained for seven days. The server receives the self-contained build over SSH and runs it with the dedicated Node.js runtime; it does not install dependencies or build the application. The isolated CI startup check verifies that the release works without the runner's installed packages.
 
 Configure these repository Actions secrets:
 
@@ -74,7 +73,7 @@ For the first certificate, enable only the HTTP server block until Certbot has i
 
 ## Activation, verification, and rollback
 
-The forced command accepts only `deploy` followed by a 40-character lowercase hexadecimal commit ID. It serializes deployments with a file lock, saves the archive privately, and extracts into a fresh temporary release directory. Archive checks reject absolute paths, parent traversal, unsupported entry types, and links escaping the release. `REVISION`, `build/index.js`, `package.json`, and `node_modules` must be valid before the directory is renamed into place. An existing release for the same commit is validated and reused.
+The forced command accepts only `deploy` followed by a 40-character lowercase hexadecimal commit ID. It serializes deployments with a file lock, saves the archive privately, and extracts into a fresh temporary release directory. Archive checks reject absolute paths, parent traversal, unsupported entry types, and links escaping the release. `REVISION`, `build/index.js`, and `package.json` must be valid before the directory is renamed into place. An existing release for the same commit is validated and reused.
 
 After atomically switching `current`, the script restarts only `tracebloom.service` and checks `http://127.0.0.1:18580/` for up to 15 seconds. A restart or health-check failure restores the previous symlink and restarts the service, then returns failure to GitHub Actions. If there was no previous release, it removes the new symlink and returns failure. Completed releases are retained for diagnosis and rollback.
 

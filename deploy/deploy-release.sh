@@ -30,7 +30,7 @@ fail() {
 
 valid_release() {
     [[ -d "$1" && ! -L "$1" && -f "$1/REVISION" && ! -L "$1/REVISION" \
-        && -f "$1/build/index.js" && -f "$1/package.json" && -d "$1/node_modules" ]] \
+        && -f "$1/build/index.js" && -f "$1/package.json" ]] \
         && [[ "$(cat -- "$1/REVISION")" == "$2" ]]
 }
 
@@ -58,7 +58,7 @@ import sys
 import tarfile
 
 archive, destination = sys.argv[1:]
-allowed = {'build', 'node_modules', 'package.json', 'package-lock.json', 'REVISION'}
+allowed = {'build', 'package.json', 'package-lock.json', 'REVISION'}
 try:
     if not hasattr(tarfile, 'data_filter'):
         raise RuntimeError('A patched Python tarfile implementation is required')
@@ -70,7 +70,7 @@ try:
                 raise ValueError('Invalid archive path')
             if not (member.isfile() or member.isdir() or member.issym()):
                 raise ValueError('Unsupported archive entry')
-            if path.parts[0] not in {'build', 'node_modules'} and (len(path.parts) != 1 or not member.isfile()):
+            if path.parts[0] != 'build' and (len(path.parts) != 1 or not member.isfile()):
                 raise ValueError('Invalid release metadata')
         bundle.extractall(destination, members=members, filter='data')
 except Exception:
