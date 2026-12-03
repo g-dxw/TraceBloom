@@ -53,6 +53,7 @@
     let terrainVertices = $state(0);
     let typographyLayer = $state<'paper' | 'glass'>('paper');
     let typographyReady = $state(false);
+    let cameraDistance = $state(0);
     const isDark = $derived(getFrameTheme(design.theme).isDark);
 
     const isChinese = () => language === 'zh';
@@ -87,6 +88,44 @@
     onMount(() => {
         let resizeObserver: ResizeObserver | null = null;
         let intersectionObserver: IntersectionObserver | null = null;
+        const touchPointers = new Set<number>();
+        let touchTap: { pointerId: number; x: number; y: number; time: number } | undefined;
+        let lastTouchTap: { x: number; y: number; time: number } | undefined;
+
+        const touchStart = (event: PointerEvent) => {
+            if (event.pointerType !== 'touch' || !controls?.enabled || loading || exporting) return;
+            if (touchPointers.size === 0) {
+                touchTap = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now() };
+            } else {
+                touchTap = lastTouchTap = undefined;
+            }
+            touchPointers.add(event.pointerId);
+        };
+        const touchMove = (event: PointerEvent) => {
+            if (touchTap?.pointerId === event.pointerId && Math.hypot(event.clientX - touchTap.x, event.clientY - touchTap.y) > 10) {
+                touchTap = lastTouchTap = undefined;
+            }
+        };
+        const touchEnd = (event: PointerEvent) => {
+            if (touchTap?.pointerId === event.pointerId) {
+                const tap = touchTap;
+                touchTap = undefined;
+                const time = performance.now();
+                if (event.type === 'pointerup' && touchPointers.size === 1 && time - tap.time <= 280
+                    && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 10) {
+                    if (lastTouchTap && time - lastTouchTap.time <= 350
+                        && Math.hypot(event.clientX - lastTouchTap.x, event.clientY - lastTouchTap.y) <= 24) {
+                        resetView();
+                        lastTouchTap = undefined;
+                    } else {
+                        lastTouchTap = { x: event.clientX, y: event.clientY, time };
+                    }
+                } else {
+                    lastTouchTap = undefined;
+                }
+            }
+            touchPointers.delete(event.pointerId);
+        };
 
         const visibilityChanged = () => {
             if (document.hidden) stopRendering();
@@ -139,6 +178,12 @@
                 renderer.domElement.style.height = '100%';
                 renderer.domElement.addEventListener('webglcontextlost', contextLost);
                 renderer.domElement.addEventListener('keydown', handleKeyboard);
+                renderer.domElement.addEventListener('dblclick', resetView);
+                renderer.domElement.addEventListener('pointerdown', touchStart);
+                renderer.domElement.addEventListener('lostpointercapture', touchEnd);
+                document.addEventListener('pointermove', touchMove);
+                document.addEventListener('pointerup', touchEnd);
+                document.addEventListener('pointercancel', touchEnd);
                 container.prepend(renderer.domElement);
 
                 scene = new THREE.Scene();
@@ -158,13 +203,14 @@
                 controls.enableDamping = true;
                 controls.dampingFactor = 0.09;
                 controls.enablePan = false;
-                controls.enableZoom = false;
+                controls.enableZoom = true;
+                controls.zoomSpeed = 0.8;
                 controls.minAzimuthAngle = -1.15;
                 controls.maxAzimuthAngle = 1.15;
                 controls.minPolarAngle = 0.65;
                 controls.maxPolarAngle = 2.2;
-                // Horizontal drags turn the frame; a vertical touch gesture can still scroll the page.
-                renderer.domElement.style.touchAction = 'pan-y';
+                // The canvas owns rotate and two-finger zoom gestures.
+                renderer.domElement.style.touchAction = 'none';
                 controls.addEventListener('change', requestRender);
 
                 scene.add(new THREE.HemisphereLight(0xffffff, 0xb9b4aa, 0.9));
@@ -231,6 +277,14 @@
             lastCanvas = null;
             renderer?.domElement.removeEventListener('webglcontextlost', contextLost);
             renderer?.domElement.removeEventListener('keydown', handleKeyboard);
+            renderer?.domElement.removeEventListener('dblclick', resetView);
+            renderer?.domElement.removeEventListener('pointerdown', touchStart);
+            renderer?.domElement.removeEventListener('lostpointercapture', touchEnd);
+            document.removeEventListener('pointermove', touchMove);
+            document.removeEventListener('pointerup', touchEnd);
+            document.removeEventListener('pointercancel', touchEnd);
+            touchPointers.clear();
+            touchTap = lastTouchTap = undefined;
             renderer?.dispose();
             renderer?.forceContextLoss();
             renderer?.domElement.remove();
@@ -514,8 +568,8 @@
             pendingGroup = null;
             surface = null;
             renderer.domElement.setAttribute('aria-label', nextLanguage === 'zh'
-                ? '可拖动旋转的三维路线相框。方向键旋转，Home 键重置。'
-                : 'Interactive 3D route frame. Drag or use the arrow keys to rotate. Home resets the view.');
+                ? '可拖动旋转的三维路线相框。滚轮或双指缩放，加减键缩放，方向键旋转；双击、0、Home 或 Escape 键重置。'
+                : 'Interactive 3D route frame. Drag or use arrow keys to rotate. Wheel, pinch or plus and minus zoom. Double-click or double-tap, 0, Home or Escape resets the view.');
             if (sizeChanged || currentGeneration === 1 || terrainModeChanged) applyView(view);
             renderNow();
             loading = false;
@@ -595,7 +649,10 @@
                     : new THREE.Vector3(0.076, -0.067, 1);
         direction.normalize();
         const target = new THREE.Vector3(0, 0, 7);
-        const position = target.clone().addScaledVector(direction, fitCameraDistance(camera, direction, target));
+        const fitDistance = fitCameraDistance(camera, direction, target);
+        controls.minDistance = Math.max(60, fitDistance / 5);
+        controls.maxDistance = Math.max(fitDistance, Math.min(4500, fitDistance * 4));
+        const position = target.clone().addScaledVector(direction, fitDistance);
         setCameraPose(position, target);
         requestRender();
     }
@@ -604,9 +661,19 @@
 
     function handleKeyboard(event: KeyboardEvent) {
         if (!camera || !controls) return;
-        if (event.key === 'Home') {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        if (['Home', '0', 'Escape'].includes(event.key)) {
             event.preventDefault();
             resetView();
+            return;
+        }
+        if (['+', '=', '-', '_'].includes(event.key)) {
+            event.preventDefault();
+            const offset = camera.position.clone().sub(controls.target);
+            const factor = event.key === '+' || event.key === '=' ? 0.8 : 1.25;
+            offset.setLength(THREE.MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance));
+            setCameraPose(controls.target.clone().add(offset), controls.target);
+            requestRender();
             return;
         }
         if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -625,7 +692,10 @@
     }
 
     function renderNow() {
-        if (renderer && scene && camera && !destroyed) renderer.render(scene, camera);
+        if (renderer && scene && camera && !destroyed) {
+            cameraDistance = camera.position.distanceTo(controls?.target ?? scene.position);
+            renderer.render(scene, camera);
+        }
     }
 
     function requestRender() {
@@ -715,37 +785,22 @@
     }
 </script>
 
-<div class="frame-preview" class:dark-preview={isDark} data-testid="frame-preview" data-terrain3d={currentTerrainStatus} data-terrain3d-max-height={terrainMaxHeight} data-terrain3d-vertices={terrainVertices} data-typography-layer={typographyLayer} data-typography-z={typographyLayer === 'glass' ? '24.08' : '2.3'} data-typography-ready={typographyReady ? 'true' : 'false'} bind:this={container} aria-busy={loading}>
-    {#if loading && !failed}
-        <div class="preview-status" role="status"><span class="status-dot"></span>{isChinese() ? '正在布置你的相框…' : 'Preparing your frame…'}</div>
-    {/if}
+<div class="frame-preview" class:dark-preview={isDark} data-testid="frame-preview" data-camera-distance={cameraDistance.toFixed(3)} data-terrain3d={currentTerrainStatus} data-terrain3d-max-height={terrainMaxHeight} data-terrain3d-vertices={terrainVertices} data-typography-layer={typographyLayer} data-typography-z={typographyLayer === 'glass' ? '24.08' : '2.3'} data-typography-ready={typographyReady ? 'true' : 'false'} bind:this={container} aria-busy={loading}>
     {#if failed}
         <div class="preview-fallback" role="status">
             <span>{isChinese() ? '当前设备暂不支持三维预览' : '3D preview is unavailable on this device'}</span>
             <small>{isChinese() ? '你仍可编辑并下载平面海报' : 'You can still edit and download the poster'}</small>
         </div>
-    {:else}
-        <div class="preview-hint" aria-hidden="true"><span>↔</span>{isChinese() ? '拖动，看看另一面' : 'Drag to find another angle'}</div>
     {/if}
 </div>
 
 <style>
-    .frame-preview { position: relative; width: 100%; height: 100%; min-height: 420px; overflow: hidden; isolation: isolate; background: #e9e3d9; }
+    .frame-preview { position: relative; width: 100%; height: 100%; min-height: 0; overflow: hidden; isolation: isolate; background: #e9e3d9; }
     .frame-preview.dark-preview { background: #241d17; }
     .frame-preview :global(canvas) { display: block; width: 100%; height: 100%; outline-offset: -4px; }
     .frame-preview :global(canvas:focus-visible) { outline: 2px solid var(--ui-ring); }
-    .preview-status { position: absolute; z-index: 2; inset: 22px auto auto 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 8px 12px; white-space: nowrap; border-radius: 30px; color: #68665f; background: #f7f5efdc; font-size: 0.75rem; pointer-events: none; }
-    .status-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ui-primary); animation: pulse 1.2s ease-in-out infinite; }
-    .preview-hint { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; color: #77766e; font-size: 0.75rem; white-space: nowrap; pointer-events: none; }
-    .preview-hint span { font-size: 1rem; opacity: 0.8; }
-    .dark-preview .preview-hint { color: #b1a18d; }
-    .dark-preview .preview-status { color: #e9e3d9; background: #3a3027e8; }
-    .dark-preview .status-dot { background: #d3a270; }
     .dark-preview .preview-fallback { color: #c0b4a4; }
     .dark-preview .preview-fallback small { color: #9f9485; }
     .preview-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; padding: 25px; text-align: center; color: #68665f; }
     .preview-fallback small { color: #858277; }
-    @keyframes pulse { 50% { opacity: 0.25; } }
-    @media (max-width: 640px) { .frame-preview { min-height: 390px; } .preview-hint { bottom: 18px; } }
-    @media (prefers-reduced-motion: reduce) { .status-dot { animation: none; } }
 </style>

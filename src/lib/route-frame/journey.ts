@@ -34,6 +34,13 @@ export function getFrameJourneyDates(track: FrameTrack, timeZone?: string): Fram
             last = Math.max(last, point.time);
         }
     }
+    const recording = track.recordingTimes;
+    if (first === Infinity && recording && Number.isSafeInteger(recording.start) && Number.isSafeInteger(recording.end)
+        && recording.start <= recording.end && Number.isFinite(new Date(recording.start).getTime())
+        && Number.isFinite(new Date(recording.end).getTime())) {
+        first = recording.start;
+        last = recording.end;
+    }
     if (first === Infinity) return track.journeyDates && calendarDays(track.journeyDates) !== null ? { ...track.journeyDates } : null;
     try {
         const formatter = new Intl.DateTimeFormat('en', { year: 'numeric', month: '2-digit', day: '2-digit', ...(timeZone ? { timeZone } : {}) });

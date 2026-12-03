@@ -17,6 +17,8 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "test:unit": "vitest run",
+    "setup:2bulu": "python3 -m venv .venv-2bulu && .venv-2bulu/bin/python3 -m pip install -r scripts/2bulu/requirements.txt",
+    "test:2bulu": ".venv-2bulu/bin/python3 -m unittest discover -s scripts/2bulu -p 'test_*.py'",
     "test:e2e": "playwright test --project=components"
   },
   "dependencies": {

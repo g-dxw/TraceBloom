@@ -44,12 +44,14 @@ The repository uses compressed WebP previews with the original aspect ratios and
 ## Features
 
 - **Import your own routes** — Open or drag and drop GPX / TCX / KML / KMZ files.
+- **Import a 2bulu link** — Paste a public track URL or the full share text to fetch the route directly.
 - **28 color themes** — Switch between light minimal styles, dark maps, and warm outdoor palettes with live previews.
 - **Map, satellite, and photo backgrounds** — Adjust vector map contrast and satellite opacity, or add a local JPEG / PNG / WebP photo with saturation and opacity controls.
 - **Contours and terrain** — Add contour lines and terrain shading, or preview 3D terrain built from real elevation data in frame mode.
 - **Editable text** — Customize titles, subtitles, and text-area gradient overlays. Manual edits to an automatically generated subtitle are preserved.
 - **Activity statistics and elevation profiles** — Show distance, moving time, pace, and elevation gain, or hide the statistics section.
-- **Flat posters and 3D frames** — Choose an output mode, set a custom poster resolution, and export as PNG.
+- **Flat posters and 3D frames** — Download a poster as PNG, or preview a frame and contact the author on WeChat to order a physical piece with manual fulfillment.
+- **About the author** — Find the GitHub project and an optional WeChat tip QR code beside the language switch.
 - **English and Chinese interface** — Edit and preview on desktop or mobile browsers.
 
 ### Output options
@@ -58,21 +60,23 @@ The repository uses compressed WebP previews with the original aspect ratios and
 | --- | --- | --- |
 | Composition | Route, map, photo, contours, and activity statistics | Frame render with a raised route and optional 3D terrain |
 | Aspect ratio / size | 3:4, 4:3, 16:9, 9:16, 1:1, 2:3, 3:2, 4:5, 5:4 | A4 / A3 frame layouts |
-| Controls | Linked width and height; long edge from 600–6000 px, default 3600 px | Black / oak / white frames; front / perspective / side views; drag to adjust |
-| Export | PNG with 300 DPI metadata | PNG of the selected view, up to 2800 px tall |
+| Controls | Default 2:3 at 1200 × 1800 px; linked width and height; long edge from 600–6000 px | Black / oak / white frames; front / perspective / side views; drag to adjust |
+| Download / order | PNG with 300 DPI metadata | Purchase dialog with the author's WeChat contact QR code; online ordering is under construction |
 
 ## Getting started
 
-1. **Import a route** — Export a track file from your activity or mapping app, or try the built-in Gulangyu sample.
+1. **Import a route** — Paste a public 2bulu track link, open a track file, or try the built-in Gulangyu sample.
 2. **Choose a style** — Pick a theme and background, then add contours, terrain, or a photo as needed.
 3. **Refine the design** — Edit the title and subtitle, set the poster ratio and resolution, or switch to a frame view.
-4. **Export a PNG** — Check the preview and download your design for sharing or printing.
+4. **Download or order** — Download a flat poster for sharing or printing. For a physical frame, select Purchase and add the author on WeChat to discuss the design and arrange delivery.
 
 Track files are limited to 20 MB and 50,000 points. KMZ import reads the KML track inside the archive without loading externally linked resources.
 
 ## Data and privacy
 
 Tracks and photos are parsed, processed, and rendered in your browser. Original files are not uploaded to the server.
+
+When you import a 2bulu link, the server uses a temporary Python requests session to fetch the public track and return GPX data to your browser. Tracks, cookies, and login sessions are not saved. Private or login-only tracks cannot be imported this way.
 
 Maps, terrain, automatic place names, and satellite imagery still require external data requests as needed. Vector maps come from OpenFreeMap, and elevation data comes from public Terrarium tiles. Place lookup sends a single representative coordinate rounded to three decimal places to Nominatim through the server. Satellite tiles are also fetched through a server proxy. Map and elevation requests reveal the area containing the route.
 
@@ -88,6 +92,19 @@ npm run dev
 ```
 
 Open [http://127.0.0.1:5180/](http://127.0.0.1:5180/). The compatibility path `/tools/route-frame` redirects to the home page.
+
+### Enable 2bulu link import
+
+With Python 3.10+ installed, run this once from the project directory:
+
+```sh
+npm run setup:2bulu
+npm run test:2bulu
+```
+
+The optional helper uses **SafeLine-WAF-Bypass's protocol approach + Python requests**, with an independent implementation, no browser or imported cookies, and the site's own WASM for request signing and decoding. It has no dependency on an adjacent exporter project. See [helper details](scripts/2bulu/README.md). Requests, verification time, track size, and concurrent imports are bounded. If 2bulu changes its interfaces or requires interactive verification or login, the editor reports the failure and still accepts local track files.
+
+The helper scripts must be deployed alongside `build/`. Set `TRACEBLOOM_2BULU_PYTHON` to the production virtual environment's absolute Python path; see [deployment instructions](docs/deployment.md). File import works without the optional Python setup.
 
 ### Available commands
 
@@ -119,6 +136,8 @@ cp .env.example .env
 | Variable | Description |
 | --- | --- |
 | `NOMINATIM_URL` | Optional place lookup service URL; defaults to public Nominatim |
+| `TRACEBLOOM_2BULU_PYTHON` | Optional Python executable for 2bulu link import; defaults to local `.venv-2bulu/bin/python3`, then `python3` |
+| `TRACEBLOOM_2BULU_PROXY` | Optional HTTP(S) proxy for 2bulu requests; standard `HTTPS_PROXY` is also supported |
 | `TIANDITU_KEY` | Optional Tianditu satellite imagery for routes in the China region; server-only key |
 | `ARCGIS_API_KEY` | Optional Esri World Imagery for higher-detail global satellite imagery; server-only ArcGIS API key with basemap tiles access |
 | `ORIGIN` | Public production URL, such as `https://your-domain.example` |

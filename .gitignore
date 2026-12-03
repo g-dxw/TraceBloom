@@ -9,3 +9,5 @@ build/
 playwright-report/
 test-results/
 outputs/
+.venv-2bulu/
+scripts/2bulu/__pycache__/

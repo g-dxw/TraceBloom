@@ -12,6 +12,8 @@ type StoredFrameTrack = Omit<FrameTrack, 'name' | 'segments' | 'measurementSegme
     measurementSegments?: [number, number, number | null][][];
     displayIndices: number[][];
 };
+type FileMeasurements = Partial<Pick<FrameTrack,
+    'distanceKm' | 'distanceSource' | 'durationSeconds' | 'durationSource' | 'elapsedSeconds' | 'recordingTimes'>>;
 
 function children(element: XmlElement, name: string): XmlElement[] {
     const result: XmlElement[] = [];
@@ -37,6 +39,36 @@ function numberOf(value: string | null | undefined): number | null {
     if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) return null;
     const number = Number(trimmed);
     return Number.isFinite(number) ? number : null;
+}
+
+/** 2bulu's KML activity summary uses milliseconds, including its pause timer. */
+function tbuluMeasurements(document: XmlElement): FileMeasurements {
+    if (!/^TbuluKmlVersion\d+$/i.test(document.getAttribute('id') ?? '')) return {};
+    const extended = child(document, 'ExtendedData');
+    if (!extended) return {};
+    const entries = children(extended, 'Data');
+    const milliseconds = (name: string): number | null => {
+        const fields = entries.filter((entry) => entry.getAttribute('name') === name);
+        const value = fields.length === 1 ? numberOf(textOf(child(fields[0], 'value'))) : null;
+        return value !== null && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    };
+    const measurements: FileMeasurements = {};
+    const start = milliseconds('BeginTime'), end = milliseconds('EndTime');
+    if (start !== null && end !== null && start <= end
+        && Number.isFinite(new Date(start).getTime()) && Number.isFinite(new Date(end).getTime())) {
+        measurements.recordingTimes = { start, end };
+    }
+    const elapsed = milliseconds('TimeUsed'), pause = milliseconds('PauseTime');
+    if (elapsed !== null) {
+        measurements.elapsedSeconds = elapsed / 1000;
+        // TimeUsed alone includes stops and is not an exercise timer. Missing
+        // pause data must leave timed-point estimation (or unknown time) intact.
+        if (pause !== null && pause <= elapsed) {
+            measurements.durationSeconds = (elapsed - pause) / 1000;
+            measurements.durationSource = 'file';
+        }
+    }
+    return measurements;
 }
 
 function point(latText: string | null, lonText: string | null, elevationText: string, timeText: string): FramePoint {
@@ -112,7 +144,7 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
         segment.push(value);
     };
     let name = fallbackName;
-    const measurements: Partial<Pick<FrameTrack, 'distanceKm' | 'distanceSource' | 'durationSeconds' | 'durationSource'>> = {};
+    const measurements: FileMeasurements = {};
     if (root.localName === 'gpx') {
         const tracks = children(root, 'trk');
         // GPX has no standard activity timer. Accept explicitly named moving-time
@@ -264,6 +296,12 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
         // route geometry. Import only local linework, without fetching links.
         features(root);
         name = documentName || trackName || fallbackName;
+        const documents = children(root, 'Document');
+        // A whole-activity summary must cover all imported geometry. Never apply
+        // one document's timer to unrelated sibling routes or read marker data.
+        if (documents.length === 1 && !children(root, 'Folder').length && !children(root, 'Placemark').length) {
+            Object.assign(measurements, tbuluMeasurements(documents[0]));
+        }
     } else {
         throw new Error('FRAME_UNSUPPORTED_FORMAT');
     }

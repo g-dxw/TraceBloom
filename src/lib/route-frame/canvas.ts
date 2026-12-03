@@ -27,7 +27,7 @@ export function getFramePosterPreset(ratio: FramePosterRatio): FramePosterPreset
     return preset;
 }
 
-export const FRAME_POSTER_DEFAULT_LONG_EDGE = 3600;
+export const FRAME_POSTER_DEFAULT_LONG_EDGE = 1800;
 export const FRAME_POSTER_MIN_LONG_EDGE = 600;
 export const FRAME_POSTER_MAX_LONG_EDGE = 6000;
 

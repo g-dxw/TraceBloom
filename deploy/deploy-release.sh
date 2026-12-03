@@ -34,6 +34,13 @@ valid_release() {
         && [[ "$(cat -- "$1/REVISION")" == "$2" ]]
 }
 
+valid_2bulu_assets() {
+    local asset
+    for asset in import_track.py runtime.mjs requirements.txt NOTICE.md; do
+        [[ -f "$1/scripts/2bulu/$asset" && ! -L "$1/scripts/2bulu/$asset" ]] || return 1
+    done
+}
+
 set_current() {
     next_link="$app_root/.current.$revision.$$"
     ln -s -- "$1" "$next_link" || return 1
@@ -58,7 +65,8 @@ import sys
 import tarfile
 
 archive, destination = sys.argv[1:]
-allowed = {'build', 'package.json', 'package-lock.json', 'REVISION'}
+allowed = {'build', 'scripts', 'package.json', 'package-lock.json', 'REVISION'}
+helper_assets = {'import_track.py', 'runtime.mjs', 'requirements.txt', 'NOTICE.md'}
 try:
     if not hasattr(tarfile, 'data_filter'):
         raise RuntimeError('A patched Python tarfile implementation is required')
@@ -70,7 +78,10 @@ try:
                 raise ValueError('Invalid archive path')
             if not (member.isfile() or member.isdir() or member.issym()):
                 raise ValueError('Unsupported archive entry')
-            if path.parts[0] != 'build' and (len(path.parts) != 1 or not member.isfile()):
+            if path.parts[0] == 'scripts':
+                if len(path.parts) != 3 or path.parts[1] != '2bulu' or path.parts[2] not in helper_assets or not member.isfile():
+                    raise ValueError('Invalid track helper asset')
+            elif path.parts[0] != 'build' and (len(path.parts) != 1 or not member.isfile()):
                 raise ValueError('Invalid release metadata')
         bundle.extractall(destination, members=members, filter='data')
 except Exception:
@@ -81,10 +92,12 @@ then
 fi
 
 valid_release "$staging" "$revision" || fail
+valid_2bulu_assets "$staging" || fail
 chgrp -hR tracebloom "$staging"
 chmod -R u+rwX,g+rX,g-w,o-rwx "$staging"
 if [[ -e "$release" || -L "$release" ]]; then
     valid_release "$release" "$revision" || fail
+    valid_2bulu_assets "$release" || fail
     rm -rf -- "$staging"
 else
     mv -T -- "$staging" "$release"

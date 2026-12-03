@@ -2,7 +2,7 @@
     import { onDestroy, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
     import { base } from '$app/paths';
-    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Download, LoaderCircle, X } from '@lucide/svelte';
+    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Download, ShoppingBag, LoaderCircle, Link, Info, X } from '@lucide/svelte';
     import { get } from 'svelte/store';
     import { _, locale } from 'svelte-i18n';
     import { BitsConfig } from 'bits-ui';
@@ -17,11 +17,15 @@
     import * as ScrollArea from '$lib/components/ui/scroll-area';
     import * as Select from '$lib/components/ui/select';
     import * as ToggleGroup from '$lib/components/ui/toggle-group';
+    import * as Tabs from '$lib/components/ui/tabs';
     import * as Sheet from '$lib/components/ui/sheet';
     import * as Dialog from '$lib/components/ui/dialog';
     import FramePreview from '$lib/components/route-frame/frame-preview.svelte';
+    import PosterPreview from '$lib/components/route-frame/poster-preview.svelte';
+    import CreatorDialogs from '$lib/components/route-frame/creator-dialogs.svelte';
     import { createSampleTrack, getFrameDisplayDurationSeconds } from '$lib/route-frame/track';
     import { readFrameTrackFile } from '$lib/route-frame/track-file';
+    import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
     import { prepareFrameTrack } from '$lib/route-frame/prepare';
     import { simplifyFrameDisplayTrack } from '$lib/route-frame/display';
     import { resolveFrameElevation } from '$lib/route-frame/terrain';
@@ -72,33 +76,43 @@
     });
     let automaticSubtitle = $state(design.subtitle);
     let subtitleEdited = false;
+    let titleEditRevision = 0;
+    let subtitleEditRevision = 0;
     let journeyLocations: Partial<Record<'zh' | 'en', FrameJourneyLocation>> = {};
     const journeyLocationCache = new Map<string, FrameJourneyLocation>();
     let locationAbort: AbortController | undefined;
     let locationGeneration = 0;
     type OutputMode = 'poster' | 'frame';
     let outputMode = $state<OutputMode>('poster');
-    let posterRatio = $state<FramePosterRatio>('3:4');
+    let posterRatio = $state<FramePosterRatio>('2:3');
     let posterLongEdge = $state(FRAME_POSTER_DEFAULT_LONG_EDGE);
     const posterResolution = $derived(getFramePosterPixelDimensions(posterRatio, posterLongEdge));
     const minimumResolution = $derived(getFramePosterPixelDimensions(posterRatio, FRAME_POSTER_MIN_LONG_EDGE));
     const maximumResolution = $derived(getFramePosterPixelDimensions(posterRatio, FRAME_POSTER_MAX_LONG_EDGE));
     const flatDesign: FrameDesign = $derived(outputMode === 'poster' ? { ...design, posterRatio } : { ...design });
-    const outputSizeLabel = $derived(outputMode === 'poster' ? posterRatio : design.size);
     let view: FrameView = $state('perspective');
     let preview: FramePreview | undefined = $state();
+    let posterPreview: PosterPreview | undefined = $state();
     let sceneReady = $state(false);
     let webglUnavailable = $state(false);
     let fallbackImage = $state('');
     let posterReady = $state(false);
     let posterPreviewError = $state(false);
     let importing = $state(false);
+    let trackLink = $state('');
+    let sourceMethod = $state('upload');
+    let linkFetching = $state(false);
+    let linkImporting = $state(false);
+    let linkImported = $state(false);
+    let linkError = $state('');
     let elevationImporting = $state(false);
     let trackAbort: AbortController | undefined;
     let photoImporting = $state(false);
     let uploadError = $state('');
     let photoError = $state(false);
-    let exportState: 'idle' | 'scene' | 'poster' = $state('idle');
+    let exportState: 'idle' | 'poster' = $state('idle');
+    let purchaseOpen = $state(false);
+    let aboutOpen = $state(false);
     let exportNotice: 'success' | 'error' | null = $state(null);
     type MapStatus = 'loading' | 'ready' | 'unavailable' | 'off';
     let mapStatus = $state<MapStatus>('loading');
@@ -111,10 +125,16 @@
     const terrainReady = $derived(outputMode !== 'frame' || webglUnavailable || !design.showTerrain3d || terrainStatus === 'ready' || terrainStatus === 'empty');
     const previewReady = $derived(outputMode === 'poster' || webglUnavailable ? posterReady : sceneReady && terrainReady);
     const previewFailed = $derived((posterPreviewError && (outputMode === 'poster' || webglUnavailable)) || (outputMode === 'frame' && !webglUnavailable && terrainStatus === 'unavailable'));
+    const previewLoading = $derived(importing || photoImporting || (!previewReady && !previewFailed));
+    const previewLoadingLabel = $derived.by(() => {
+        if (importing) return linkFetching ? 'route-frame-link-fetching' : elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing';
+        if (photoImporting) return 'route-frame-photo-loading';
+        if (outputMode === 'frame' && !webglUnavailable && design.showTerrain3d && terrainStatus === 'loading') return 'route-frame-terrain3d-loading';
+        if (design.showMap && !design.photoDataUrl && mapStatus === 'loading') return design.mapStyle === 'satellite' ? 'route-frame-satellite-loading' : 'route-frame-map-loading';
+        if (design.showContours && contourStatus === 'loading') return 'route-frame-contours-loading';
+        return 'route-frame-updating';
+    });
     const posterExportDisabled = $derived(!posterReady || !mapReady || !contoursReady || exportState !== 'idle' || importing || photoImporting);
-    const sceneExportDisabled = $derived(!sceneReady || webglUnavailable || !mapReady || !contoursReady || !terrainReady || exportState !== 'idle' || importing || photoImporting);
-    const mobileExportKind = $derived(outputMode === 'poster' || webglUnavailable ? 'poster' : 'scene');
-    const mobileExportDisabled = $derived(mobileExportKind === 'poster' ? posterExportDisabled : sceneExportDisabled);
     let dragActive = $state(false);
     let importGeneration = 0;
     let photoGeneration = 0;
@@ -138,6 +158,11 @@
     const finishes: FrameFinish[] = ['black', 'oak', 'white'];
     const mapStyles = ['vector', 'satellite'] as const;
     const views: FrameView[] = ['front', 'perspective', 'side'];
+
+    function resetCanvasView() {
+        if (outputMode === 'frame' && !webglUnavailable) preview?.resetView();
+        else posterPreview?.resetView();
+    }
     const errorKeys: Record<string, string> = {
         FRAME_INVALID_XML: 'error-xml', FRAME_INVALID_COORDINATE: 'error-coordinate',
         FRAME_NO_POINTS: 'error-points', FRAME_POINT_LIMIT: 'error-limit',
@@ -326,6 +351,10 @@
         cancelJourneyLocation();
         elevationImporting = false;
         importing = false;
+        linkFetching = false;
+        linkImporting = false;
+        linkImported = false;
+        linkError = '';
         track = createSampleTrack();
         journeyLocations = {};
         design.title = $_('route-frame-sample-title');
@@ -336,18 +365,66 @@
         exportNotice = null;
     }
 
-    async function importTrack(file?: File) {
-        if (!file) return;
+    function cancelTrackImport() {
+        importGeneration++;
+        trackAbort?.abort();
+        importing = false;
+        elevationImporting = false;
+        linkFetching = false;
+        linkImporting = false;
+        linkImported = false;
+        linkError = '';
+    }
+
+    function importTrackLink(event: SubmitEvent) {
+        event.preventDefault();
+        if (importing || exportState !== 'idle') return;
+        const url = parse2buluTrackLink(trackLink);
+        if (!url) {
+            linkImported = false;
+            linkError = 'route-frame-link-error-invalid_url';
+            return;
+        }
+        void importTrack(url);
+    }
+
+    async function importTrack(source?: File | string) {
+        if (!source || exportState !== 'idle') return;
+        const fromLink = typeof source === 'string';
         const generation = ++importGeneration;
+        const initialTitleRevision = titleEditRevision;
+        const initialSubtitleRevision = subtitleEditRevision;
         trackAbort?.abort();
         cancelJourneyLocation();
         elevationImporting = false;
         importing = false;
         uploadError = '';
+        linkError = '';
+        linkImported = false;
+        linkFetching = fromLink;
+        linkImporting = fromLink;
         importing = true;
         const controller = new AbortController();
         trackAbort = controller;
+        const timeout = fromLink ? setTimeout(() => controller.abort(new Error('timeout')), 100_000) : undefined;
         try {
+            let file: File;
+            if (fromLink) {
+                const response = await fetch(`${base}/tools/route-frame/import/2bulu`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: source }),
+                    signal: controller.signal,
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(typeof result.code === 'string' ? result.code : 'upstream_error');
+                if (typeof result.gpx !== 'string' || typeof result.fileName !== 'string') throw new Error('upstream_error');
+                file = new File([result.gpx], result.fileName, { type: 'application/gpx+xml' });
+                if (generation !== importGeneration) return;
+                linkFetching = false;
+            } else {
+                file = source;
+            }
             const recorded = await readFrameTrackFile(file, controller.signal);
             if (generation !== importGeneration) return;
             elevationImporting = true;
@@ -357,17 +434,27 @@
             const next = simplifyFrameDisplayTrack(prepareFrameTrack(measured));
             if (generation !== importGeneration) return;
             track = next;
-            design.title = next.name;
+            if (titleEditRevision === initialTitleRevision) design.title = next.name;
             journeyLocations = {};
             automaticSubtitle = buildJourneySubtitle();
-            subtitleEdited = false;
-            design.subtitle = automaticSubtitle;
+            if (subtitleEditRevision === initialSubtitleRevision) {
+                subtitleEdited = false;
+                design.subtitle = automaticSubtitle;
+            }
             void resolveJourneyLocation();
             exportNotice = null;
+            linkImported = fromLink;
         } catch (error) {
-            if (generation === importGeneration) uploadError = errorKeys[error instanceof Error ? error.message : ''] ?? 'error-generic';
+            if (generation === importGeneration) {
+                const code = controller.signal.aborted ? 'timeout' : error instanceof Error ? error.message : '';
+                if (fromLink) {
+                    const known = ['invalid_url', 'challenge_required', 'authentication_required', 'not_found', 'missing_dependency', 'timeout', 'busy', 'too_large'];
+                    linkError = errorKeys[code] ? `route-frame-${errorKeys[code]}` : `route-frame-link-error-${known.includes(code) ? code : 'upstream_error'}`;
+                } else uploadError = errorKeys[code] ?? 'error-generic';
+            }
         } finally {
-            if (generation === importGeneration) { importing = false; elevationImporting = false; }
+            if (timeout !== undefined) clearTimeout(timeout);
+            if (generation === importGeneration) { importing = false; elevationImporting = false; linkFetching = false; linkImporting = false; }
         }
     }
 
@@ -428,20 +515,13 @@
         invalidateBackground();
     }
 
-    async function exportImage(kind: 'scene' | 'poster') {
-        if (exportState !== 'idle' || !mapReady || !contoursReady || !terrainReady || importing || photoImporting) return;
-        if (kind === 'scene' && outputMode !== 'frame') return;
-        if (kind === 'poster' && !posterReady) return;
-        exportState = kind;
+    async function exportImage() {
+        if (outputMode !== 'poster' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || importing || photoImporting) return;
+        exportState = 'poster';
         exportNotice = null;
         try {
             await document.fonts.ready;
-            if (kind === 'scene') {
-                if (!preview || !sceneReady) throw new Error('preview-not-ready');
-                await preview.exportImage();
-            } else {
-                await downloadFramePoster(track, { ...flatDesign }, language, outputMode === 'poster' ? posterLongEdge : undefined);
-            }
+            await downloadFramePoster(track, { ...flatDesign }, language, posterLongEdge);
             exportNotice = 'success';
         } catch {
             exportNotice = 'error';
@@ -583,6 +663,13 @@
                 </ToggleGroup.Root>
 {/snippet}
 
+{#snippet previewStatus()}
+    <div class="output-status">
+        <p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{design.photoDataUrl ? $_('route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap && !design.photoDataUrl}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p>
+        {#if outputMode === 'frame' && webglUnavailable}<p class="fallback-note" role="status">{$_('route-frame-webgl-fallback')}</p>{/if}
+    </div>
+{/snippet}
+
 {#snippet editorControls()}
             <ScrollArea.Root class="editor-scroll" type="auto">
                 <div class="editor-content">
@@ -591,13 +678,37 @@
 <Accordion.Item value="source" class="editor-section source-section">
                             <Accordion.Trigger class="section-trigger"><span class="section-title"><span class="step">01</span>{$_('route-frame-source')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
-                                <Input bind:ref={trackFileInput} id="track-upload" type="file" accept=".gpx,.tcx,.kml,.kmz" class="hidden" data-testid="track-file" aria-label={$_('route-frame-upload')} onchange={pickTrack} disabled={importing} />
-                                <Button variant="outline" class={`dropzone ${dragActive ? 'drag-active' : ''}`} onclick={() => trackFileInput?.click()} ondragover={(event) => { event.preventDefault(); dragActive = true; }} ondragleave={() => dragActive = false} ondrop={dropTrack} disabled={importing}>
-                                    <span class="upload-icon">{@render icon('upload', 21)}</span>
-                                    <strong>{importing ? $_(elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing') : $_('route-frame-upload-hint')}</strong>
-                                    <small>{$_('route-frame-file-note')}</small>
-                                </Button>
-                                {#if uploadError}<p class="error-note" role="alert" data-testid="upload-error">{$_(`route-frame-${uploadError}`)}</p>{/if}
+                                <Tabs.Root bind:value={sourceMethod} class="source-tabs">
+                                    <Tabs.List class="source-tabs-list" aria-label={$_('route-frame-source-method')}>
+                                        <Tabs.Trigger value="upload" data-testid="source-tab-upload" disabled={importing}>{@render icon('upload', 15)}{$_('route-frame-source-upload')}</Tabs.Trigger>
+                                        <Tabs.Trigger value="link" data-testid="source-tab-link" disabled={importing}><Link size={15} aria-hidden="true" />{$_('route-frame-link-label')}</Tabs.Trigger>
+                                    </Tabs.List>
+                                    <Tabs.Content value="upload" class="source-tab-content">
+                                        <Input bind:ref={trackFileInput} id="track-upload" type="file" accept=".gpx,.tcx,.kml,.kmz" class="hidden" data-testid="track-file" aria-label={$_('route-frame-upload')} onchange={pickTrack} disabled={importing} />
+                                        <Button variant="outline" class={`dropzone ${dragActive ? 'drag-active' : ''}`} onclick={() => trackFileInput?.click()} ondragover={(event) => { event.preventDefault(); dragActive = true; }} ondragleave={() => dragActive = false} ondrop={dropTrack} disabled={importing} aria-busy={importing}>
+                                            <span class="upload-icon">{#if importing}<LoaderCircle size={21} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('upload', 21)}{/if}</span>
+                                            <strong>{importing ? $_(elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing') : $_('route-frame-upload-hint')}</strong>
+                                            <small>{$_('route-frame-file-note')}</small>
+                                        </Button>
+                                        {#if uploadError}<p class="error-note" role="alert" data-testid="upload-error">{$_(`route-frame-${uploadError}`)}</p>{/if}
+                                    </Tabs.Content>
+                                    <Tabs.Content value="link" class="source-tab-content">
+                                <form class="track-link-form" onsubmit={importTrackLink} aria-busy={linkImporting}>
+                                    <Label for="track-link"><Link size={14} aria-hidden="true" />{$_('route-frame-link-label')}</Label>
+                                    <Input id="track-link" data-testid="track-link" type="text" bind:value={trackLink} placeholder={$_('route-frame-link-placeholder')} autocomplete="off" spellcheck={false} maxlength={8192} disabled={importing || exportState !== 'idle'} aria-invalid={!!linkError} aria-describedby={linkError ? 'track-link-help track-link-error' : 'track-link-help'} oninput={() => { linkError = ''; linkImported = false; }} />
+                                    <p class="microcopy" id="track-link-help">{$_('route-frame-link-help')}</p>
+                                    <div class="track-link-actions">
+                                        <Button type="submit" class="track-link-submit" data-testid="import-track-link" disabled={importing || !trackLink.trim() || exportState !== 'idle'}>
+                                            {#if linkImporting}<LoaderCircle size={16} class="loading-spinner" aria-hidden="true" />{/if}
+                                            {$_(linkFetching ? 'route-frame-link-fetching' : linkImporting ? elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing' : 'route-frame-link-import')}
+                                        </Button>
+                                        {#if linkImporting}<Button type="button" variant="outline" data-testid="cancel-track-link" onclick={cancelTrackImport}>{$_('route-frame-link-cancel')}</Button>{/if}
+                                    </div>
+                                    {#if linkError}<p class="error-note" id="track-link-error" role="alert" data-testid="track-link-error">{$_(linkError)}</p>{/if}
+                                    <p class="track-link-status" role="status" data-testid="track-link-status">{linkFetching ? $_('route-frame-link-wait') : linkImported ? $_('route-frame-link-success') : ''}</p>
+                                </form>
+                                    </Tabs.Content>
+                                </Tabs.Root>
                                 <div class="track-summary" data-testid="track-summary">
                                     <div class="track-name">{@render icon('mountain', 16)}<strong>{track.isSample ? $_('route-frame-sample-name') : track.name}</strong></div>
                                     <div class="track-meta"><span class="point-count">{$_('route-frame-points', { values: { count: (track.rawPointCount ?? track.pointCount).toLocaleString(language) } })}</span><Button variant="link" size="sm" class="sample-button" data-testid="sample-track" onclick={useSample}>{$_('route-frame-sample')}</Button></div>
@@ -605,8 +716,8 @@
                                 </div>
                                 <Separator class="control-separator" />
                                 <div class="copy-fields">
-                                    <Label for="frame-title">{$_('route-frame-title')}</Label><Input id="frame-title" data-testid="frame-title" maxlength={80} bind:value={design.title} />
-                                    <Label for="frame-subtitle">{$_('route-frame-subtitle')}</Label><Input id="frame-subtitle" data-testid="frame-subtitle" maxlength={120} bind:value={design.subtitle} oninput={() => subtitleEdited = true} />
+                                    <Label for="frame-title">{$_('route-frame-title')}</Label><Input id="frame-title" data-testid="frame-title" maxlength={80} bind:value={design.title} oninput={() => titleEditRevision++} />
+                                    <Label for="frame-subtitle">{$_('route-frame-subtitle')}</Label><Input id="frame-subtitle" data-testid="frame-subtitle" maxlength={120} bind:value={design.subtitle} oninput={() => { subtitleEdited = true; subtitleEditRevision++; }} />
                                 </div>
                                 <div class="toggle-row"><Label for="stats-toggle">{$_('route-frame-stats')}</Label><Switch id="stats-toggle" bind:checked={design.showStats} /></div>
                             </Accordion.Content>
@@ -707,7 +818,7 @@
                                 <Separator class="control-separator" />
                                 <div class="photo-controls">
                                     <Input bind:ref={photoFileInput} type="file" class="hidden" accept="image/jpeg,image/png,image/webp" data-testid="photo-file" aria-label={$_('route-frame-photo-add')} onchange={pickPhoto} disabled={photoImporting || exportState !== 'idle'} />
-                                    <Button variant="outline" class="photo-button" onclick={() => photoFileInput?.click()} disabled={photoImporting || exportState !== 'idle'}>{@render icon('image', 17)}{design.photoDataUrl ? $_('route-frame-photo-replace') : $_('route-frame-photo-add')}</Button>
+                                    <Button variant="outline" class="photo-button" onclick={() => photoFileInput?.click()} disabled={photoImporting || exportState !== 'idle'} aria-busy={photoImporting}>{#if photoImporting}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('image', 17)}{/if}{photoImporting ? $_('route-frame-photo-loading') : design.photoDataUrl ? $_('route-frame-photo-replace') : $_('route-frame-photo-add')}</Button>
                                     {#if design.photoDataUrl}<Button variant="outline" size="icon" data-testid="remove-photo" onclick={removePhoto} aria-label={$_('route-frame-photo-remove')} disabled={exportState !== 'idle'}>{@render icon('close', 16)}</Button>{/if}
                                 </div>
                                 {#if design.photoDataUrl}
@@ -783,6 +894,16 @@
                                         {/if}
                                     {/if}
                                 {/if}
+                                <Separator class="control-separator" />
+                                <div class="canvas-view-controls">
+                                    <div class="range-label"><Label>{$_('route-frame-canvas-view')}</Label><Button variant="ghost" size="sm" data-testid="reset-canvas-view" onclick={resetCanvasView}>{@render icon('reset', 15)}{$_('route-frame-fit')}</Button></div>
+                                    {#if outputMode === 'frame'}
+                                        <ToggleGroup.Root type="single" class="view-presets" bind:value={() => view, (value) => { if (value === 'front' || value === 'perspective' || value === 'side') view = value; }} aria-label={$_('route-frame-preview')}>
+                                            {#each views as option}<ToggleGroup.Item value={option} data-testid={`view-${option}`} disabled={webglUnavailable}>{$_(`route-frame-${option}`)}</ToggleGroup.Item>{/each}
+                                        </ToggleGroup.Root>
+                                    {/if}
+                                    <p class="microcopy">{$_(`route-frame-${outputMode === 'frame' && !webglUnavailable ? 'frame' : 'canvas'}-view-help${isMobile.current ? '-touch' : ''}`)}</p>
+                                </div>
                             </Accordion.Content>
                         </Accordion.Item>
 {/if}
@@ -802,16 +923,24 @@
                         <span class="brand-mark">{@render icon('mountain', 23)}</span>
                         <span><strong>TraceBloom</strong><small>{$_('route-frame-name')}</small></span>
                     </a>
-                    <Button variant="ghost" size="sm" class="language" onclick={changeLanguage} aria-label={$_('route-frame-language')}>{@render icon('globe', 16)}{language === 'zh' ? 'EN' : '中文'}</Button>
+                    <div class="header-actions">
+                        <Button variant="ghost" size="sm" class="language" onclick={changeLanguage} aria-label={$_('route-frame-language')}>{@render icon('globe', 16)}{language === 'zh' ? 'EN' : '中文'}</Button>
+                        <Button variant="ghost" size="icon" class="about-author" data-testid="about-author" aria-label={$_('route-frame-about-author')} title={$_('route-frame-about-author')} aria-haspopup="dialog" aria-expanded={aboutOpen} onclick={() => aboutOpen = true}><Info size={18} strokeWidth={1.7} aria-hidden="true" /></Button>
+                    </div>
                 </div>
+                {@render outputModeControls()}
             </header>
 
             {@render editorControls()}
 
             <footer class="export-area">
+                {@render previewStatus()}
                 <div class="export-buttons">
-                    {#if outputMode === 'poster' || webglUnavailable}<Button class="export-button" data-testid="export-poster" onclick={() => exportImage('poster')} disabled={posterExportDisabled}>{@render icon('download', 18)}{exportState === 'poster' ? $_('route-frame-exporting') : $_('route-frame-export-poster')}</Button>{/if}
-                    {#if outputMode === 'frame'}<Button variant={webglUnavailable ? 'outline' : 'default'} class="export-button" data-testid="export-scene" onclick={() => exportImage('scene')} disabled={sceneExportDisabled}>{@render icon('download', 18)}{exportState === 'scene' ? $_('route-frame-exporting') : $_('route-frame-export-scene')}</Button>{/if}
+                    {#if outputMode === 'poster'}
+                        <Button class="export-button" data-testid="export-poster" onclick={exportImage} disabled={posterExportDisabled} aria-busy={exportState === 'poster'}>{#if exportState === 'poster'}<LoaderCircle size={18} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('download', 18)}{/if}{exportState === 'poster' ? $_('route-frame-exporting') : $_('route-frame-export-poster')}</Button>
+                    {:else}
+                        <Button class="export-button" data-testid="purchase-frame" aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={18} aria-hidden="true" />{$_('route-frame-purchase-frame')}</Button>
+                    {/if}
                 </div>
                 {#if exportNotice}<p class="export-message" class:error={exportNotice === 'error'} role="status">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
             </footer>
@@ -819,30 +948,34 @@
         {/if}
 
         <main class="preview-column" aria-label={$_(outputMode === 'poster' ? 'route-frame-poster-preview' : 'route-frame-preview')}>
-            <header class="preview-header">
-                <div class="preview-heading"><h1 id="studio-heading">{$_('route-frame-heading')}</h1></div>
-                {#if !isMobile.current}{@render outputModeControls()}{/if}
-            </header>
-            <section class="preview-shell" class:dark-preview={currentTheme.isDark} aria-labelledby="preview-label">
+            <h1 class="sr-only">{$_('route-frame-heading')}</h1>
+            <p class="sr-only" role="status" aria-atomic="true">{previewLoading ? $_(previewLoadingLabel) : previewFailed ? $_('route-frame-preview-error') : $_('route-frame-ready')}</p>
+            <section class="preview-shell" class:dark-preview={currentTheme.isDark} aria-label={$_(outputMode === 'poster' ? 'route-frame-poster-preview' : 'route-frame-preview')}>
                 {#if isMobile.current}
                     <div class="mobile-mode-switch" data-testid="mobile-mode-switch">{@render outputModeControls()}</div>
-                    <Button variant="ghost" size="sm" class="mobile-language" data-testid="mobile-language" onclick={changeLanguage} aria-label={$_('route-frame-language')}>{language === 'zh' ? 'EN' : '中文'}</Button>
+                    <div class="mobile-header-actions">
+                        <Button variant="ghost" size="sm" class="mobile-language" data-testid="mobile-language" onclick={changeLanguage} aria-label={$_('route-frame-language')}>{language === 'zh' ? 'EN' : '中文'}</Button>
+                        <Button variant="ghost" size="icon" class="mobile-about" data-testid="about-author" aria-label={$_('route-frame-about-author')} title={$_('route-frame-about-author')} aria-haspopup="dialog" aria-expanded={aboutOpen} onclick={() => aboutOpen = true}><Info size={18} strokeWidth={1.7} aria-hidden="true" /></Button>
+                    </div>
                 {/if}
-                <div class="preview-toolbar"><span id="preview-label" class="preview-label">{$_(outputMode === 'poster' ? 'route-frame-poster-preview' : 'route-frame-preview')}<span class="preview-size">{outputSizeLabel}</span></span><Badge variant="outline" class={`ready-status ${!previewReady ? 'working' : ''}`}><span class="status-dot"></span>{previewFailed ? $_('route-frame-preview-error') : previewReady ? $_('route-frame-ready') : $_('route-frame-updating')}</Badge></div>
-                <div class="scene-wrap" aria-busy={!previewReady}>
+                <div class="scene-wrap" data-testid="preview-canvas" aria-busy={previewLoading}>
                     {#if outputMode === 'frame' && !webglUnavailable}
                         {#key mapRevision}<FramePreview bind:this={preview} {track} {design} {view} {language} onready={(ready) => sceneReady = ready} onerror={() => { webglUnavailable = true; sceneReady = false; terrainStatus = 'off'; }} onmapstatus={(status) => mapStatus = status} oncontourstatus={(status, intervalM) => { contourStatus = status; contourIntervalM = intervalM; }} onterrainstatus={(status) => terrainStatus = status} />{/key}
                     {:else}
-                        <div class="flat-preview" class:updating={!posterReady}>{#if fallbackImage}<img data-testid="poster-preview" src={fallbackImage} alt={$_('route-frame-poster-alt')} />{/if}</div>
+                        <PosterPreview bind:this={posterPreview} src={fallbackImage} alt={$_('route-frame-poster-alt')} updating={previewLoading} {language} />
                         {#if posterPreviewError}<div class="preview-error" role="alert"><p>{$_('route-frame-preview-error')}</p><Button variant="outline" onclick={retryPreview}>{$_('route-frame-preview-retry')}</Button></div>{/if}
                     {/if}
+                    {#if previewLoading}
+                        <div class="preview-loading" data-testid="preview-loading" aria-hidden="true">
+                            <div class="preview-loading-content">
+                                <LoaderCircle size={28} strokeWidth={1.8} class="loading-spinner" />
+                                <span>{$_(previewLoadingLabel)}</span>
+                            </div>
+                        </div>
+                    {/if}
                 </div>
-                {#if outputMode === 'frame'}<div class="view-toolbar"><ToggleGroup.Root type="single" bind:value={() => view, (value) => { if (value === 'front' || value === 'perspective' || value === 'side') view = value; }} aria-label={$_('route-frame-preview')}>{#each views as option}<ToggleGroup.Item value={option} data-testid={`view-${option}`} disabled={webglUnavailable}>{$_(`route-frame-${option}`)}</ToggleGroup.Item>{/each}</ToggleGroup.Root><Button variant="outline" size="icon" class="reset-view" onclick={() => preview?.resetView()} aria-label={$_('route-frame-reset')} disabled={webglUnavailable}>{@render icon('reset', 17)}</Button></div>{/if}
             </section>
-            <footer class="preview-footer">
-                <div class="preview-details"><p>{outputSizeLabel}<span>·</span>{$_(`route-frame-theme-${design.theme}`)}<span>·</span>{outputMode === 'frame' ? $_(`route-frame-finish-${design.finish}`) : $_('route-frame-poster-resolution')}</p><p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{design.photoDataUrl ? $_('route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap && !design.photoDataUrl}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p></div>
-                {#if outputMode === 'frame' && webglUnavailable}<p class="fallback-note" role="status">{$_('route-frame-webgl-fallback')}</p>{/if}
-            </footer>
+            {#if isMobile.current && ((mapStatus === 'unavailable' && design.showMap && !design.photoDataUrl) || (outputMode === 'frame' && webglUnavailable))}<aside class="canvas-notice">{@render previewStatus()}</aside>{/if}
         </main>
     </div>
     {#if isMobile.current}
@@ -854,9 +987,13 @@
                     </Button>
                 {/each}
             </div>
-            <Button size="icon" class="mobile-download" data-testid="mobile-download" aria-label={exportState !== 'idle' ? $_('route-frame-exporting') : $_(mobileExportKind === 'poster' ? 'route-frame-export-poster' : 'route-frame-export-scene')} aria-busy={exportState !== 'idle'} disabled={mobileExportDisabled} onclick={() => exportImage(mobileExportKind)}>
-                {#if exportState !== 'idle'}<LoaderCircle size={25} class="animate-spin" aria-hidden="true" />{:else}<Download size={25} strokeWidth={2.2} aria-hidden="true" />{/if}
-            </Button>
+            {#if outputMode === 'poster'}
+                <Button size="icon" class="mobile-download" data-testid="mobile-download" aria-label={exportState !== 'idle' ? $_('route-frame-exporting') : $_('route-frame-export-poster')} aria-busy={exportState !== 'idle'} disabled={posterExportDisabled} onclick={exportImage}>
+                    {#if exportState !== 'idle'}<LoaderCircle size={25} class="loading-spinner" aria-hidden="true" />{:else}<Download size={25} strokeWidth={2.2} aria-hidden="true" />{/if}
+                </Button>
+            {:else}
+                <Button size="icon" class="mobile-download" data-testid="purchase-frame" aria-label={$_('route-frame-purchase-frame')} aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={25} strokeWidth={2.2} aria-hidden="true" /></Button>
+            {/if}
         </nav>
         {#if exportNotice}<p class="mobile-export-message" class:error={exportNotice === 'error'} role="status">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
         <Sheet.Root bind:open={mobileSettingsOpen}>
@@ -871,6 +1008,7 @@
             </Sheet.Content>
         </Sheet.Root>
     {/if}
+    <CreatorDialogs bind:purchaseOpen bind:aboutOpen />
     <div id="route-frame-portals"></div>
 </div>
 </BitsConfig>
@@ -886,6 +1024,9 @@
     .studio :global(.wordmark strong) { display: block; font-size: 19px; font-weight: 650; letter-spacing: -.65px; line-height: 1.1; }
     .studio :global(.wordmark small) { display: block; margin-top: 4px; color: #78716c; font-size: 11px; letter-spacing: 1.2px; }
     .studio :global(.language) { gap: 6px; color: #78716c; padding-inline: 8px; }
+    .studio :global(.header-actions) { display: flex; align-items: center; flex-shrink: 0; gap: 2px; }
+    .studio :global(.header-actions button) { min-height: 44px; }
+    .studio :global(.about-author) { width: 44px; min-width: 44px; padding: 0; color: #78716c; }
     .studio :global(.editor-scroll) { height: 100%; min-height: 0; }
     .studio :global(.editor-content) { padding: 4px 24px 22px; }
     .studio :global(.editor-section) { border-bottom: 1px solid var(--ui-border); }
@@ -894,6 +1035,20 @@
     .studio :global(.section-title) { display: flex; align-items: center; gap: 10px; }
     .studio :global(.step) { display: grid; place-items: center; width: 24px; height: 24px; color: #78716c; background: var(--ui-primary-soft); font-size: 10px; font-weight: 500; border-radius: 6px; font-variant-numeric: tabular-nums; }
     .studio :global(.section-content) { padding-bottom: 22px; overflow: visible; }
+    .studio :global(.source-tabs) { gap: 12px; }
+    .studio :global(.source-tabs-list) { width: 100%; height: auto; min-height: 46px; padding: 3px; }
+    .studio :global(.source-tabs-list [role="tab"]) { min-height: 44px; height: auto; padding: 8px; font-size: 12px; }
+    .studio :global(.source-tabs-list [role="tab"][data-state="active"]) { color: var(--ui-primary-text); }
+    .studio :global(.source-tab-content) { min-width: 0; }
+    .studio :global(.track-link-form) { display: grid; gap: 8px; min-width: 0; }
+    .studio :global(.track-link-form label) { display: flex; align-items: center; gap: 7px; color: var(--ui-foreground); font-size: 13px; }
+    .studio :global(.track-link-form input) { min-width: 0; height: 44px; font-size: 14px; }
+    .studio :global(.track-link-form .microcopy) { margin: 0; color: #78716c; font-size: 12px; }
+    .studio :global(.track-link-actions) { display: flex; gap: 8px; }
+    .studio :global(.track-link-actions button) { min-height: 44px; height: auto; white-space: normal; }
+    .studio :global(.track-link-submit) { flex: 1; }
+    .studio :global(.track-link-status) { margin: 0; color: var(--ui-primary-text); font-size: 12px; }
+    .studio :global(.track-link-status:empty) { display: none; }
     .studio :global(.dropzone) { display: grid; grid-template-columns: 35px minmax(0, 1fr); align-content: center; gap: 4px 12px; width: 100%; height: auto; min-height: 96px; padding: 16px 14px; border: 1px dashed #e9cbbe; background: #fffaf7; white-space: normal; text-align: left; box-shadow: none; }
     .studio :global(.dropzone:hover), .studio :global(.dropzone.drag-active) { background: var(--ui-primary-soft); border-color: var(--ui-primary); }
     .studio :global(.upload-icon) { display: grid; grid-row: 1 / 3; place-items: center; width: 35px; height: 35px; background: white; border: 1px solid var(--ui-border); border-radius: 9px; color: var(--ui-primary-text); }
@@ -978,74 +1133,55 @@
     .studio :global(.contour-status button), .studio :global(.preview-error button) { color: var(--ui-primary-text); }
     .studio :global(.export-message) { margin: 8px 0 0; text-align: center; font-size: 12px; color: #577545; }
     .studio :global(.export-message.error) { color: #b45a40; }
-    .studio :global(.preview-column) { display: flex; flex-direction: column; min-height: 0; min-width: 0; height: 100%; }
-    .studio :global(.preview-header) { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 86px; padding: 18px 38px; }
-    .studio :global(.preview-heading h1) { margin: 0; color: #44403c; font-size: 17px; font-weight: 500; letter-spacing: -.2px; }
+    .studio :global(.preview-column) { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; height: 100%; }
     .studio :global(.output-modes) { flex-shrink: 0; }
     .studio :global([data-slot='toggle-group']) { min-height: 40px; padding: 4px; gap: 2px; border-radius: 8px; background: #ece9e7; }
     .studio :global([data-slot='toggle-group-item']) { gap: 7px; height: auto; min-height: 32px; padding: 6px 14px; font-size: 12px; white-space: normal; border-radius: 5px; color: #78716c; }
     .studio :global([data-slot='toggle-group-item'][data-state='on']) { background: white; color: var(--ui-primary-text); box-shadow: 0 1px 3px #29252412; }
-    .studio :global(.preview-shell) { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; margin: 0 24px; border: 1px solid var(--ui-border); border-radius: 10px; background: radial-gradient(ellipse at 50% 45%, #faf9f7 0%, #eeeae6 100%); }
-    .studio :global(.preview-toolbar) { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-shrink: 0; height: 48px; padding: 12px 20px 0; z-index: 1; }
-    .studio :global(.preview-label) { display: flex; align-items: center; gap: 9px; color: #78716c; font-size: 10px; letter-spacing: 1.4px; }
-    .studio :global(.preview-size) { display: inline-block; border: 1px solid var(--ui-border); padding: 1px 4px; border-radius: 3px; font-size: 9px; letter-spacing: 0; }
-    .studio :global(.ready-status) { gap: 6px; color: #7c8b73; background: #f7f9f2b3; border-color: #dce3d3; font-size: 10px; font-weight: 400; }
-    .studio :global(.status-dot) { width: 5px; height: 5px; border-radius: 50%; background: #6f8d59; }
-    .studio :global(.working .status-dot) { background: #bc9a55; }
+    .studio :global(.preview-shell) { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; background: #eeece9; }
     .studio :global(.scene-wrap) { position: relative; flex: 1; min-height: 0; }
-    .studio :global(.flat-preview) { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 12px 40px 34px; }
-    .studio :global(.flat-preview img) { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 20px 32px #252d2421, 0 2px 5px #0000000a; }
-    .studio :global(.flat-preview.updating img) { opacity: .5; }
+    .studio :global(.preview-loading) { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 24px; pointer-events: none; }
+    .studio :global(.preview-loading-content) { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 100%; padding: 20px 24px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-background); color: var(--ui-foreground); box-shadow: 0 8px 32px #29252414; text-align: center; font-size: 13px; line-height: 1.6; }
+    .studio :global(.preview-loading-content svg) { color: var(--ui-primary-text); }
+    .studio :global(.loading-spinner) { flex-shrink: 0; animation: loading-spin 0.85s linear infinite; }
+    @keyframes loading-spin { to { transform: rotate(360deg); } }
     .studio :global(.preview-error) { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; color: #986b3a; }
-    .studio :global(.view-toolbar) { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 12px 20px 20px; }
-    .studio :global(.preview-shell:has(.frame-preview) .preview-toolbar) { position: absolute; inset: 0 0 auto; }
-    .studio :global(.preview-shell:has(.frame-preview) .view-toolbar) { position: absolute; inset: auto 0 0; pointer-events: none; }
-    .studio :global(.view-toolbar > *) { pointer-events: auto; }
     .studio :global(.dark-preview:has(.frame-preview)) { background: #241d17; border-color: #3a3027; }
-    .studio :global(.dark-preview:has(.frame-preview) .preview-label) { color: #b0a69a; }
-    .studio :global(.dark-preview:has(.frame-preview) .preview-size) { border-color: #5c5146; }
-    .studio :global(.dark-preview:has(.frame-preview) .ready-status) { color: #c8b69e; background: #392e25c9; border-color: #594836; }
-    .studio :global(.preview-footer) { padding: 14px 38px 20px; }
-    .studio :global(.preview-details) { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; color: #78716c; font-size: 11px; }
-    .studio :global(.preview-details p) { margin: 0; }
-    .studio :global(.preview-details p:last-child) { text-align: right; }
-    .studio :global(.preview-details span) { padding-inline: 7px; color: #a8a29e; }
-    .studio :global(.preview-details button) { height: auto; min-height: 0; padding: 0 0 0 7px; color: #a16e39; font-size: 11px; }
-    .studio :global(.fallback-note) { color: #a1794f; font-size: 12px; margin: 8px 0; }
-    @media (min-width: 1600px) { .studio :global(.workspace) { grid-template-columns: 400px minmax(0, 1fr); } .studio :global(.preview-header) { padding-inline: 52px; } .studio :global(.preview-shell) { margin-inline: 38px; } .studio :global(.flat-preview) { padding-block: 20px 44px; } .studio :global(.preview-footer) { padding-inline: 52px; } }
-    @media (max-width: 1100px) and (min-width: 801px) { .studio :global(.workspace) { grid-template-columns: 340px minmax(0, 1fr); } .studio :global(.editor-header) { padding-inline: 20px; } .studio :global(.editor-content) { padding-inline: 20px; } .studio :global(.export-area) { padding-inline: 20px; } .studio :global(.preview-header) { align-items: flex-start; flex-direction: column; gap: 12px; min-height: 120px; padding: 20px 24px; } .studio :global(.preview-shell) { margin-inline: 16px; } .studio :global(.preview-footer) { padding-inline: 24px; } .studio :global(.preview-details) { flex-wrap: wrap; } .studio :global(.preview-details p:last-child) { text-align: left; } .studio :global(.flat-preview) { padding-inline: 24px; } }
+    .studio :global(.editor-header .output-modes) { width: 100%; margin-top: 20px; }
+    .studio :global(.editor-header .output-modes > *) { flex: 1; }
+    .studio :global(.canvas-view-controls .range-label) { margin-top: 0; }
+    .studio :global(.canvas-view-controls button) { gap: 6px; }
+    .studio :global(.view-presets) { width: 100%; }
+    .studio :global(.view-presets > *) { flex: 1; padding-inline: 8px; }
+    .studio :global(.output-status) { margin-bottom: 10px; color: #78716c; font-size: 11px; line-height: 1.6; }
+    .studio :global(.output-status p) { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; margin: 0; }
+    .studio :global(.output-status button) { height: auto; padding: 0 3px; font-size: inherit; }
+    .studio :global(.fallback-note) { color: #a1794f; font-size: 12px; }
+    @media (min-width: 1600px) { .studio :global(.workspace) { grid-template-columns: 400px minmax(0, 1fr); } }
+    @media (max-width: 1100px) and (min-width: 801px) { .studio :global(.workspace) { grid-template-columns: 340px minmax(0, 1fr); } .studio :global(.editor-header), .studio :global(.editor-content), .studio :global(.export-area) { padding-inline: 20px; } }
     .studio :global(.mobile-dock) { display: none; }
     @media (max-width: 800px) {
         .studio { height: 100dvh; min-height: 100dvh; overflow: clip; background: #f7f5f3; }
         .studio :global(.workspace) { display: block; height: 100%; }
         .studio :global(.editor) { display: none; }
         .studio :global(.preview-column) { height: 100%; }
-        .studio :global(.preview-header) { display: none; }
         .studio :global(.preview-shell) { height: 100%; min-height: 0; margin: 0; border: 0; border-radius: 0; background: radial-gradient(ellipse at 65% 25%, #fffcfa 0%, #f4eee9 70%, #eae4df 100%); }
-        .studio :global(.preview-toolbar) { position: absolute; inset: max(16px, env(safe-area-inset-top)) 0 auto; justify-content: flex-end; height: auto; padding: 0 18px; pointer-events: none; }
-        .studio :global(.preview-label), .studio :global(.ready-status:not(.working)) { display: none; }
         .studio :global(.scene-wrap) { width: 100%; height: 100%; }
-        .studio :global(.flat-preview) { padding: calc(80px + env(safe-area-inset-top)) 16px calc(108px + env(safe-area-inset-bottom)); }
         .studio :global(.mobile-mode-switch) { position: absolute; top: calc(16px + env(safe-area-inset-top)); left: 16px; z-index: 3; }
         .studio :global(.mobile-mode-switch .output-modes) { position: relative; isolation: isolate; min-height: 44px; padding: 0 4px; border: 0; border-radius: 999px; background: transparent; }
         .studio :global(.mobile-mode-switch .output-modes::before) { content: ''; position: absolute; inset: 4px 0; z-index: -1; border: 1px solid #ffffffd9; border-radius: inherit; background: #fffffff0; box-shadow: 0 4px 18px #2937470a; backdrop-filter: blur(18px); }
         .studio :global(.mobile-mode-switch [data-slot='toggle-group-item']) { position: relative; isolation: isolate; min-width: 62px; min-height: 44px; padding: 0 10px; border-radius: 999px; background: transparent; box-shadow: none; font-size: 12px; }
         .studio :global(.mobile-mode-switch [data-slot='toggle-group-item']::before) { content: ''; position: absolute; inset: 8px 0; z-index: -1; border-radius: inherit; }
         .studio :global(.mobile-mode-switch [data-slot='toggle-group-item'][data-state='on']::before) { background: var(--ui-primary-soft); box-shadow: 0 1px 3px var(--ui-primary-tint); }
-        .studio :global(.mobile-language) { position: absolute; isolation: isolate; top: calc(16px + env(safe-area-inset-top)); right: 16px; z-index: 3; min-width: 44px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 999px; color: #57534e; background: transparent; font-size: 12px; }
-        .studio :global(.mobile-language::before) { content: ''; position: absolute; inset: 4px 0; z-index: -1; border: 1px solid #ffffffd9; border-radius: inherit; background: #fffffff0; box-shadow: 0 4px 18px #2937470a; backdrop-filter: blur(18px); }
-        .studio :global(.scene-wrap:has(.frame-preview)) { flex: 0 0 auto; width: calc(100% - 24px); height: calc(100% - 248px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 0; margin: calc(80px + env(safe-area-inset-top)) 12px 0; overflow: hidden; border-radius: 20px; box-shadow: 0 14px 30px #20263314; }
+        .studio :global(.mobile-header-actions) { position: absolute; isolation: isolate; top: calc(16px + env(safe-area-inset-top)); right: 16px; z-index: 3; display: flex; align-items: center; border-radius: 999px; }
+        .studio :global(.mobile-header-actions::before) { content: ''; position: absolute; inset: 4px 0; z-index: -1; border: 1px solid #ffffffd9; border-radius: inherit; background: #fffffff0; box-shadow: 0 4px 18px #2937470a; backdrop-filter: blur(18px); }
+        .studio :global(.mobile-language), .studio :global(.mobile-about) { min-width: 44px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 999px; color: #57534e; background: transparent; font-size: 12px; }
+        .studio :global(.mobile-about) { width: 44px; padding: 0; }
         .studio :global(.frame-preview) { min-height: 0; }
-        .studio :global(.flat-preview img) { box-shadow: 0 24px 38px #20263326, 0 3px 8px #2026330d; }
-        .studio :global(.preview-shell:has(.frame-preview) .view-toolbar) { bottom: calc(104px + env(safe-area-inset-bottom)); padding: 0; }
-        .studio :global(.preview-footer) { position: absolute; inset: calc(84px + env(safe-area-inset-top)) 14px auto; z-index: 2; padding: 12px 16px; border-radius: 14px; background: #fffffff0; box-shadow: 0 4px 18px #1725360a; }
-        .studio :global(.preview-footer:not(:has(.map-warning)):not(:has(.fallback-note))) { display: none; }
-        .studio :global(.preview-details p:first-child) { display: none; }
-        .studio :global(.preview-details) { display: block; font-size: 12px; }
-        .studio :global(.preview-details p:last-child) { text-align: left; }
-        .studio :global(.preview-details p:not(.map-warning)) { display: none; }
-        .studio :global(.preview-details button) { min-height: 44px; }
-        .studio :global(.fallback-note) { margin: 0; }
+        .studio :global(.canvas-notice) { position: absolute; inset: calc(76px + env(safe-area-inset-top)) 16px auto; z-index: 3; padding: 10px 14px; border-radius: 12px; background: #fffffff0; box-shadow: 0 4px 18px #1725360a; }
+        .studio :global(.canvas-notice .output-status) { margin: 0; font-size: 12px; }
+        .studio :global(.canvas-notice .output-status p) { justify-content: flex-start; }
+        .studio :global(.canvas-notice button) { min-height: 44px; }
         .studio :global(.mobile-dock) { position: fixed; inset: auto auto calc(18px + env(safe-area-inset-bottom)) 50%; z-index: 30; display: flex; align-items: center; gap: 12px; width: min(calc(100% - 32px), 480px); transform: translateX(-50%); }
         .studio :global(.mobile-tool-pill) { display: flex; align-items: center; flex: 1; min-width: 0; height: 60px; padding: 4px 8px; border: 1px solid #ffffffd9; border-radius: 999px; background: #fffffff0; box-shadow: 0 12px 32px #29374712; backdrop-filter: blur(18px); }
         .studio :global(.mobile-tool) { flex: 1; width: auto; min-width: 44px; height: 48px; padding: 0; border-radius: 999px; color: #78716c; }
@@ -1097,6 +1233,5 @@
         .studio :global(.mobile-settings-sheet .editor-content) { padding-inline: 20px; }
         .studio :global(.mobile-settings-sheet .theme-preview) { height: 48px; }
     }
-    @media (max-height: 650px) and (min-width: 801px) { .studio :global(.preview-header) { min-height: 76px; padding-block: 14px; } .studio :global(.preview-footer) { padding-block: 9px; } }
-    @media (prefers-reduced-motion: reduce) { .studio :global(*) { transition-duration: 0s !important; animation-duration: 0s !important; } }
+    @media (prefers-reduced-motion: reduce) { .studio :global(*) { transition-duration: 0s !important; animation-duration: 0s !important; } .studio :global(.loading-spinner) { animation: none; } }
 </style>

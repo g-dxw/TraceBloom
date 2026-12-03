@@ -680,8 +680,9 @@ describe('frame poster geometry and geographic composition', () => {
         expect(getFramePosterPixelDimensions('16:9', 1000, 'height')).toEqual({ width: 1778, height: 1000 });
         expect(getFramePosterPixelDimensions('3:4', 1000, 'width')).toEqual({ width: 1000, height: 1333 });
         expect(getFramePosterPixelDimensions('1:1', 1080)).toEqual({ width: 1080, height: 1080 });
-        expect(getFramePosterPixelDimensions('3:4', NaN)).toEqual({ width: 2700, height: 3600 });
-        expect(getFramePosterPixelDimensions('3:4', Infinity)).toEqual({ width: 2700, height: 3600 });
+        expect(getFramePosterPixelDimensions('2:3')).toEqual({ width: 1200, height: 1800 });
+        expect(getFramePosterPixelDimensions('3:4', NaN)).toEqual({ width: 1350, height: 1800 });
+        expect(getFramePosterPixelDimensions('3:4', Infinity)).toEqual({ width: 1350, height: 1800 });
         expect(getFramePosterPixelDimensions('3:4', -1)).toEqual({ width: 450, height: 600 });
         expect(getFramePosterPixelDimensions('3:4', 100000)).toEqual({ width: 4500, height: 6000 });
         for (const size of ['A4', 'A3'] as const) {
@@ -693,7 +694,7 @@ describe('frame poster geometry and geographic composition', () => {
             const fixture = canvasFixture();
             await renderFramePoster(createSampleTrack(), { ...plainDesign, posterRatio: ratio }, { pixelRatio: 300 / 25.4 });
             expect([fixture.canvases[0].width, fixture.canvases[0].height]).toEqual([pixelWidth, pixelHeight]);
-            expect(getFramePosterPixelDimensions(ratio)).toEqual({ width: pixelWidth, height: pixelHeight });
+            expect(getFramePosterPixelDimensions(ratio, 3600)).toEqual({ width: pixelWidth, height: pixelHeight });
             for (const outputLongEdge of [600, 1080, 2400, 6000]) {
                 const customFixture = canvasFixture();
                 const expected = getFramePosterPixelDimensions(ratio, outputLongEdge);

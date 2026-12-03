@@ -33,6 +33,8 @@ export interface FrameTrack {
     /** File activity timer first; otherwise estimated from the original timed recording. */
     durationSeconds: number | null;
     durationSource?: 'file' | 'calculated';
+    /** File activity bounds in UTC milliseconds, without inventing point timestamps. */
+    recordingTimes?: { start: number; end: number };
     /** Known calendar dates for prepared records without individual timestamps. */
     journeyDates?: { start: string; end: string };
     minElevation: number | null;

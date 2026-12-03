@@ -354,7 +354,13 @@ async function showFrame(page: Page) {
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
 }
 
+async function expectFrameReady(page: Page) {
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+    await expect(page.getByTestId("frame-preview")).toHaveAttribute("aria-busy", "false");
+}
+
 async function pngDimensions(page: Page, buttonTestId: string) {
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-output-mode", "poster");
     const mobile = await page.getByTestId("mobile-tools").isVisible();
     if (mobile) await closeMobileSettings(page);
     const downloadPromise = page.waitForEvent("download");
@@ -572,6 +578,167 @@ async function syntheticRasterPixels(page: Page, source: string) {
         return counts;
     }, source);
 }
+
+async function posterViewportTransform(page: Page) {
+    return page.getByTestId("poster-viewport").evaluate(element => ({
+        zoom: Number((element as HTMLElement).dataset.zoom),
+        panX: Number((element as HTMLElement).dataset.panX),
+        panY: Number((element as HTMLElement).dataset.panY),
+    }));
+}
+
+test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the poster without resizing its export", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openStudio(page);
+    await expectPosterPreviewRatio(page, "2:3");
+    const main = page.locator(".preview-column");
+    await expect(main.locator(".preview-header, .preview-toolbar, .preview-footer, .view-toolbar, .preview-details")).toHaveCount(0);
+    await expect(main.getByTestId("mode-poster")).toHaveCount(0);
+    await expect(page.locator(".editor").getByTestId("mode-poster")).toBeVisible();
+    const column = (await main.boundingBox())!;
+    const viewport = page.getByTestId("poster-viewport");
+    const viewportBox = (await viewport.boundingBox())!;
+    expect(viewportBox.width).toBeGreaterThan(column.width * 0.95);
+    expect(viewportBox.height).toBeGreaterThan(column.height * 0.95);
+    await expect(viewport).toHaveAttribute("tabindex", "0");
+    await expect(viewport).toHaveAccessibleName(/\S/);
+    const image = page.getByTestId("poster-preview");
+    const source = (await image.getAttribute("src"))!;
+    const before = (await image.boundingBox())!;
+    expect(await posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+    const anchor = { x: before.x + before.width * 0.4, y: before.y + before.height * 0.45 };
+    await page.mouse.move(anchor.x, anchor.y);
+    await page.mouse.wheel(0, -700);
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+    const enlarged = (await image.boundingBox())!;
+    const zoom = (await posterViewportTransform(page)).zoom;
+    expect(enlarged.width / before.width).toBeCloseTo(zoom, 2);
+    expect(enlarged.height / before.height).toBeCloseTo(zoom, 2);
+    // The same point in the poster remains beneath the wheel pointer.
+    expect(Math.abs(enlarged.x + enlarged.width * 0.4 - anchor.x)).toBeLessThan(3);
+    expect(Math.abs(enlarged.y + enlarged.height * 0.45 - anchor.y)).toBeLessThan(3);
+    const centre = { x: viewportBox.x + viewportBox.width / 2, y: viewportBox.y + viewportBox.height / 2 };
+    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.down();
+    await page.mouse.move(centre.x + 42, centre.y + 28, { steps: 6 });
+    await page.mouse.up();
+    const panned = (await image.boundingBox())!;
+    expect(panned.x - enlarged.x).toBeCloseTo(42, 0);
+    expect(panned.y - enlarged.y).toBeCloseTo(28, 0);
+    await viewport.focus();
+    const beforeKeyPan = await posterViewportTransform(page);
+    await page.keyboard.press("ArrowLeft");
+    expect((await posterViewportTransform(page)).panX).not.toBe(beforeKeyPan.panX);
+    await page.keyboard.press("+");
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(zoom);
+    await page.keyboard.press("-");
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeCloseTo(zoom, 5);
+    await page.keyboard.press("Home");
+    await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+    await page.keyboard.press("+");
+    await page.keyboard.press("0");
+    await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+    await page.keyboard.press("+");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.wheel(0, -700);
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+    await viewport.dblclick({ position: { x: viewportBox.width / 2, y: viewportBox.height / 2 } });
+    await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+    await page.mouse.wheel(0, -700);
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+    await expect(image).toHaveAttribute("src", source);
+    const poster = await pngDimensions(page, "export-poster");
+    expect([poster.width, poster.height]).toEqual([1200, 1800]);
+    await expectPosterResolution(page, 1200, 1800);
+    await expect(image).toHaveAttribute("src", source);
+    await page.screenshot({ path: test.info().outputPath("desktop-canvas-zoom.png"), fullPage: true });
+});
+
+test("zooms the 3D canvas with the wheel and keyboard and keeps view presets in the editor", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openStudio(page);
+    await showFrame(page);
+    const frame = page.getByTestId("frame-preview");
+    const canvas = page.getByTestId("frame-webgl-canvas");
+    const readDistance = async () => Number(await frame.getAttribute("data-camera-distance"));
+    await expect.poll(readDistance).toBeGreaterThan(0);
+    const fittedDistance = await readDistance();
+    const fittedImage = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -450);
+    await expect.poll(readDistance).toBeLessThan(fittedDistance * 0.9);
+    await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(fittedImage);
+    await canvas.focus();
+    const wheelDistance = await readDistance();
+    await page.keyboard.press("+");
+    await expect.poll(readDistance).toBeLessThan(wheelDistance * 0.9);
+    await page.keyboard.press("Home");
+    await expect.poll(readDistance).toBeCloseTo(fittedDistance, 2);
+    const main = page.locator(".preview-column");
+    await expect(main.locator(".preview-header, .preview-toolbar, .preview-footer, .view-toolbar, .preview-details")).toHaveCount(0);
+    await expect(main.getByTestId("view-front")).toHaveCount(0);
+    await expect(page.locator(".editor").getByTestId("view-front")).toBeVisible();
+    await selectToggle(page, "view-front");
+    await expect(page.getByTestId("view-front")).toHaveAttribute("aria-checked", "true");
+    await expectFrameReady(page);
+    await page.screenshot({ path: test.info().outputPath("desktop-frame-canvas.png"), fullPage: true });
+});
+
+test("pinches and drags the poster on a phone while keeping the dock and full-size export", async ({ page, context }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openStudio(page);
+    await expectPosterPreviewRatio(page, "2:3");
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-poster-ratio", "2:3");
+    const viewport = page.getByTestId("poster-viewport");
+    const image = page.getByTestId("poster-preview");
+    const source = (await image.getAttribute("src"))!;
+    const before = (await image.boundingBox())!;
+    const box = (await viewport.boundingBox())!;
+    const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const client = await context.newCDPSession(page);
+    try {
+        await client.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+        const touches = (distance: number) => [
+            { x: centre.x - distance, y: centre.y, id: 1 },
+            { x: centre.x + distance, y: centre.y, id: 2 },
+        ];
+        await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touches(35) });
+        for (let distance = 40; distance <= 90; distance += 10) {
+            await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touches(distance) });
+        }
+        await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+        const enlarged = (await image.boundingBox())!;
+        expect(enlarged.width).toBeGreaterThan(before.width * 1.5);
+        const beforePan = await posterViewportTransform(page);
+        await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...centre, id: 3 }] });
+        await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: centre.x + 35, y: centre.y + 25, id: 3 }] });
+        await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        const afterPan = await posterViewportTransform(page);
+        expect(afterPan.panX).toBeGreaterThan(beforePan.panX + 20);
+        expect(afterPan.panY).toBeGreaterThan(beforePan.panY + 10);
+        expect(await page.evaluate(() => ({ scrollY, overflows: document.documentElement.scrollWidth > innerWidth }))).toEqual({ scrollY: 0, overflows: false });
+        await expect(page.getByTestId("mobile-tools")).toBeVisible();
+        await expect(page.getByTestId("mobile-download")).toBeEnabled();
+        await expect(image).toHaveAttribute("src", source);
+        const poster = await pngDimensions(page, "export-poster");
+        expect([poster.width, poster.height]).toEqual([1200, 1800]);
+        expect(poster.name).toMatch(/-2x3-300dpi\.png$/i);
+        await page.screenshot({ path: test.info().outputPath("mobile-canvas-pinch.png"), fullPage: true });
+        expect((await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+        for (const id of [4, 5]) {
+            await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...centre, id }] });
+            await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        }
+        await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+        await page.screenshot({ path: test.info().outputPath("mobile-canvas-touch-reset.png"), fullPage: true });
+    } finally {
+        await client.detach();
+    }
+});
 
 test("opens anonymously without account or backend requests and renders the recorded Gulangyu default", async ({ page, context }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -808,7 +975,55 @@ test("uses complete TCX activity summaries for recorded statistics rather than s
     await expect(page.getByTestId("export-poster")).toBeEnabled();
 });
 
-test("automatically removes confirmed stops and uses exercise time in both PNG exports", async ({ page }) => {
+test("reads recorded dates and exercise time from a Tbulu KML activity", async ({ page }) => {
+    await openStudio(page);
+    await recordMetricRendering(page);
+    // A small synthetic export exercises Tbulu's document-level extensions.
+    // The unrelated waypoint timestamp must not become the activity date.
+    const source = `<?xml version="1.0" encoding="UTF-8"?>
+        <kml xmlns="http://www.opengis.net/kml/2.2"><Document id="TbuluKmlVersion2">
+            <name>两步路时间回归</name>
+            <ExtendedData>
+                <Data name="BeginTime"><value>1678504837746</value></Data>
+                <Data name="EndTime"><value>1678526237614</value></Data>
+                <Data name="TimeUsed"><value>21399000</value></Data>
+                <Data name="PauseTime"><value>8798799</value></Data>
+            </ExtendedData>
+            <Placemark><name>无关拍照点</name><TimeStamp><when>2030-01-01T00:00:00Z</when></TimeStamp>
+                <Point><coordinates>106.551,29.561,999</coordinates></Point>
+            </Placemark>
+            <Placemark><name>两步路时间回归</name><LineString>
+                <coordinates>106.55,29.56,210 106.56,29.565,250</coordinates>
+            </LineString></Placemark>
+        </Document></kml>`;
+    await page.getByTestId("track-file").setInputFiles({ name: "tbulu-synthetic-timing.kml", mimeType: "application/vnd.google-earth.kml+xml", buffer: Buffer.from(source) });
+    const summary = page.getByTestId("track-summary");
+    const subtitle = page.getByTestId("frame-subtitle");
+    await expect(summary.locator("dt").nth(2)).toHaveText("运动时长");
+    await expect(summary.locator("dd").nth(2)).toHaveText("3:30:00");
+    await expect(subtitle).toHaveValue("中国 · 重庆市 · 2023.03.11 · 1 DAY");
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const previewText = await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText);
+    expect(previewText).toContain("3:30:00");
+    expect(previewText).not.toContain("5:56:39");
+    await changeStudioLanguage(page, "en");
+    await expect(subtitle).toHaveValue("CHINA · CHONGQING · 2023.03.11 · 1 DAY");
+    await expect(summary.locator("dd").nth(2)).toHaveText("3:30:00");
+    await subtitle.fill("保留我的两步路副标题");
+    await changeStudioLanguage(page, "zh");
+    await expect(subtitle).toHaveValue("保留我的两步路副标题");
+    await expect(summary.locator("dd").nth(2)).toHaveText("3:30:00");
+    await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText = []);
+    const poster = await pngDimensions(page, "export-poster");
+    expect([poster.width, poster.height]).toEqual([1200, 1800]);
+    const printed = await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText);
+    expect(printed).toContain("3:30:00");
+    expect(printed).not.toContain("5:56:39");
+    expect(printed.join("")).toContain("运动时长");
+    expect(printed.join("")).toContain("保留我的两步路副标题");
+});
+
+test("automatically removes confirmed stops and uses exercise time in the poster download and frame preview", async ({ page }) => {
     await openStudio(page);
     await recordMetricRendering(page);
     // Five noisy positions remain in the same small area and at the same
@@ -837,8 +1052,8 @@ test("automatically removes confirmed stops and uses exercise time in both PNG e
     await expect(summary).toHaveText(recorded, { useInnerText: true });
     await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText = []);
     const poster = await pngDimensions(page, "export-poster");
-    expect(poster.width).toBe(2700);
-    expect(poster.height).toBe(3600);
+    expect(poster.width).toBe(1200);
+    expect(poster.height).toBe(1800);
     const printed = await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText);
     expect(printed).toEqual(expect.arrayContaining(["0.21", "0:02:00", "9:37", "20"]));
     expect(printed).toEqual(expect.arrayContaining(["KM", "/KM", "M"]));
@@ -848,8 +1063,7 @@ test("automatically removes confirmed stops and uses exercise time in both PNG e
     await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText = []);
     await showFrame(page);
     await expect(summary).toHaveText(recorded, { useInnerText: true });
-    const frame = await pngDimensions(page, "export-scene");
-    expect(frame.height).toBe(2800);
+    await expect(page.getByTestId("frame-preview")).toHaveAttribute("data-typography-ready", "true");
     const glassText = await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText);
     expect(glassText).toEqual(expect.arrayContaining(["0.21", "0:02:00", "9:37", "20"]));
     expect(glassText).toEqual(expect.arrayContaining(["KM", "/KM", "M"]));
@@ -883,7 +1097,7 @@ test("rejects an invalid file without losing the current design", async ({ page 
     await expect(page.getByTestId("frame-subtitle")).toHaveValue("我自己补充地点");
 });
 
-test("waits for imported elevations before either download can export the previous route", async ({ page }) => {
+test("waits for imported elevations before completing the frame preview or downloading the poster", async ({ page }) => {
     await page.addInitScript(() => {
         const state = window as unknown as Window & { __releaseFrameTerrain: () => void };
         const pending = new Promise<void>(resolve => state.__releaseFrameTerrain = resolve);
@@ -895,17 +1109,31 @@ test("waits for imported elevations before either download can export the previo
         };
     });
     await openStudio(page);
+    const loading = page.getByTestId("preview-loading");
+    const canvas = page.getByTestId("preview-canvas");
     const missingElevations = gpx.replace(/<ele>[^<]*<\/ele>/g, "");
     await page.getByTestId("track-file").setInputFiles({ name: "pending.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(missingElevations) });
-    await expect(page.getByText("正在补全缺失海拔…", { exact: false })).toBeVisible();
+    await expect(loading).toBeVisible();
+    await expect(loading).toContainText("正在补全缺失海拔…");
+    await expect(loading.locator("svg.loading-spinner")).toBeVisible();
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
     await expect(page.getByTestId("export-poster")).toBeDisabled();
     await selectToggle(page, "mode-frame");
-    await expect(page.getByTestId("export-scene")).toBeDisabled();
+    await expect(loading).toHaveCount(1);
+    await expect(loading).toBeVisible();
+    await expect(canvas.locator("svg.loading-spinner")).toHaveCount(1);
+    await expect(page.getByTestId("frame-preview").getByRole("status")).toHaveCount(0);
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    await expect(page.getByTestId("purchase-frame")).toBeEnabled();
     await page.evaluate(() => (window as unknown as Window & { __releaseFrameTerrain: () => void }).__releaseFrameTerrain());
     await expect(page.getByTestId("frame-title")).toHaveValue("山脊测试轨迹");
-    await expect(page.getByTestId("export-scene")).toBeEnabled({ timeout: 60_000 });
+    await expectFrameReady(page);
+    await expect(loading).toBeHidden();
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
     await selectToggle(page, "mode-poster");
     await expect(page.getByTestId("export-poster")).toBeEnabled({ timeout: 60_000 });
+    await expect(loading).toBeHidden();
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
 });
 
 test("composites a full-bleed local photo in all themes and preserves it between poster and frame", async ({ page }) => {
@@ -1029,7 +1257,7 @@ test("composites a full-bleed local photo in all themes and preserves it between
     const photoPoster = await page.getByTestId("poster-preview").getAttribute("src");
     await showFrame(page);
     await expect(page.getByTestId("remove-photo")).toBeVisible();
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect(sliderThumb(page, "photo-saturation")).toHaveAttribute("aria-valuenow", "100");
     await expect(sliderThumb(page, "photo-opacity")).toHaveAttribute("aria-valuenow", "100");
     await selectToggle(page, "mode-poster");
@@ -1087,11 +1315,21 @@ test("composites a full-bleed local photo in all themes and preserves it between
     expect(writes).toEqual([]);
 });
 
-test("downloads a print-sized poster and a high-resolution 3D PNG", async ({ page }) => {
+test("downloads print-sized posters and preserves the frame preview and design", async ({ page }) => {
     await openStudio(page);
     await recordMetricRendering(page);
     await expect(page.locator("#frame-size")).toHaveCount(0);
     await expect(page.getByRole("radio").and(page.getByTestId(/^poster-ratio-/))).toHaveCount(9);
+    await expect(page.getByTestId("poster-ratio-2x3")).toHaveAttribute("aria-checked", "true");
+    await expectPosterPreviewRatio(page, "2:3");
+    await expectPosterResolution(page, 1200, 1800);
+    const defaultPoster = await pngDimensions(page, "export-poster");
+    expect([defaultPoster.width, defaultPoster.height]).toEqual([1200, 1800]);
+    expect(defaultPoster.name).toMatch(/-2x3-300dpi\.png$/i);
+    await expectRenderedPosterLayout(page, defaultPoster);
+    // The initial download uses the compact default; print exports remain
+    // available after explicitly increasing the selected resolution.
+    await setPosterPixelDimension(page, "height", 3600, 2400, 3600);
     for (const expected of [
         { ratio: "3:4", width: 2700, height: 3600 },
         { ratio: "16:9", width: 3600, height: 2025 },
@@ -1147,9 +1385,7 @@ test("downloads a print-sized poster and a high-resolution 3D PNG", async ({ pag
     await expect(page.getByTestId("poster-width")).toHaveCount(0);
     await expect(page.getByTestId("poster-height")).toHaveCount(0);
     await selectFrameSize(page, "A3");
-    const scene = await pngDimensions(page, "export-scene");
-    expect(Math.max(scene.width, scene.height)).toBeGreaterThanOrEqual(1600);
-    expect(scene.name).toMatch(/-frame-A3\.png$/i);
+    await expectFrameReady(page);
     const englishGlass = await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText);
     for (const label of ["DISTANCE", "TIME", "PACE", "ELEV GAIN", "ELEVATION"]) expect(englishGlass.join("")).toContain(label);
     expect(englishGlass).toEqual(expect.arrayContaining(["KM", "/KM", "M"]));
@@ -1160,12 +1396,12 @@ test("downloads a print-sized poster and a high-resolution 3D PNG", async ({ pag
     await changeStudioLanguage(page, "zh");
     await showFrame(page);
     await expect(page.locator("#frame-size")).toContainText("A3");
-    // Export temporarily changes render size; the interactive preview must recover.
+    // Paper sizes and mode switches must leave the interactive frame usable.
     await selectToggle(page, "view-side");
     await expect(page.getByTestId("frame-preview").locator("canvas")).toBeVisible();
 });
 
-test("keeps poster export available when the browser cannot create WebGL", async ({ page }) => {
+test("keeps poster downloads and manual resolution when WebGL is unavailable", async ({ page }) => {
     await page.addInitScript(() => {
         const originalGetContext = HTMLCanvasElement.prototype.getContext;
         HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, contextId: string, ...options: unknown[]) {
@@ -1175,26 +1411,26 @@ test("keeps poster export available when the browser cannot create WebGL", async
     });
     await openStudio(page);
     await expect(page.getByTestId("export-poster")).toBeEnabled();
-    await setPosterPixelDimension(page, "width", 1800, 1800, 2400);
+    await expectPosterPreviewRatio(page, "2:3");
+    await expectPosterResolution(page, 1200, 1800);
+    await setPosterPixelDimension(page, "width", 1800, 1800, 2700);
     await selectToggle(page, "mode-frame");
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-webgl", "unavailable", { timeout: 30_000 });
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeDisabled();
+    await expect(page.getByTestId("export-scene")).toHaveCount(0);
+    await expect(page.getByTestId("export-poster")).toHaveCount(0);
+    await expect(page.getByTestId("purchase-frame")).toBeEnabled();
     await page.getByTestId("frame-title").fill("平面海报仍可使用");
-    const fallback = await pngDimensions(page, "export-poster");
-    expect(fallback.width).toBe(2480);
-    expect(fallback.height).toBe(3508);
-    expect(fallback.name).toMatch(/-A4-300dpi\.png$/i);
     await selectToggle(page, "mode-poster");
-    await expectPosterPreviewRatio(page, "3:4");
-    await expectPosterResolution(page, 1800, 2400);
+    await expectPosterPreviewRatio(page, "2:3");
+    await expectPosterResolution(page, 1800, 2700);
     const poster = await pngDimensions(page, "export-poster");
     expect(poster.width).toBe(1800);
-    expect(poster.height).toBe(2400);
-    expect(poster.name).toMatch(/-3x4-300dpi\.png$/i);
+    expect(poster.height).toBe(2700);
+    expect(poster.name).toMatch(/-2x3-300dpi\.png$/i);
 });
 
-test("blocks both exports after map failure, retries, and allows an explicit map opt-out", async ({ page }) => {
+test("blocks poster downloads after map failure and keeps the frame preview recoverable", async ({ page }) => {
     // A synthetic fetch response exercises the provider's HTTP failure path
     // without adding Chromium's expected network-error console messages.
     // The strict application console/page-error guard remains enabled.
@@ -1227,19 +1463,19 @@ test("blocks both exports after map failure, retries, and allows an explicit map
     await expect(page.getByTestId("export-poster")).toBeDisabled();
     await selectToggle(page, "mode-frame");
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-map-status", "unavailable", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeDisabled();
+    await expect(page.getByTestId("frame-webgl-canvas")).toBeVisible();
     await setSwitch(page, "map-toggle", false);
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-map-status", "off");
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await selectToggle(page, "mode-poster");
     await expect(page.getByTestId("export-poster")).toBeEnabled({ timeout: 60_000 });
     const poster = await pngDimensions(page, "export-poster");
-    expect(poster.width).toBe(2700);
-    expect(poster.height).toBe(3600);
+    expect(poster.width).toBe(1200);
+    expect(poster.height).toBe(1800);
 });
 
-test("toggles real local contours, changes their density without reloading terrain, and exports both formats", async ({ page }) => {
+test("toggles real local contours, changes their density without reloading terrain, and preserves the frame preview", async ({ page }) => {
     test.setTimeout(150_000);
     const terrainRequests: string[] = [];
     page.on("request", request => {
@@ -1322,8 +1558,8 @@ test("toggles real local contours, changes their density without reloading terra
     await expect.poll(() => page.getByTestId("track-summary").innerText()).toBe(statistics);
     await expect(page.getByTestId("poster-ratio-3x4")).toHaveAttribute("aria-checked", "true");
     const printed = await pngDimensions(page, "export-poster");
-    expect(printed.width).toBe(2700);
-    expect(printed.height).toBe(3600);
+    expect(printed.width).toBe(1350);
+    expect(printed.height).toBe(1800);
     expect(printed.name).toMatch(/-3x4-300dpi\.png$/i);
 
     await showFrame(page);
@@ -1331,8 +1567,7 @@ test("toggles real local contours, changes their density without reloading terra
     await expect(sliderThumb(page, "contour-density")).toHaveAttribute("aria-valuenow", "5");
     await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "3");
     await expect(studio).toHaveAttribute("data-contour-status", "ready");
-    const scene = await pngDimensions(page, "export-scene");
-    expect(Math.max(scene.width, scene.height)).toBeGreaterThanOrEqual(1600);
+    await expectFrameReady(page);
     expect(terrainRequests).toHaveLength(terrainRequestCount);
     await selectToggle(page, "mode-poster");
     await expect(page.getByTestId("export-poster")).toBeEnabled();
@@ -1479,14 +1714,14 @@ test("blocks incomplete contour exports, retries terrain failure, and supports a
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-contour-status", "unavailable");
     await selectToggle(page, "mode-frame");
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-contour-status", "unavailable");
-    await expect(page.getByTestId("export-scene")).toBeDisabled();
+    await expect(page.getByTestId("frame-webgl-canvas")).toBeVisible();
     await setSwitch(page, "contour-toggle", false);
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-contour-status", "off");
-    await expect(page.getByTestId("export-scene")).toBeEnabled({ timeout: 60_000 });
+    await expectFrameReady(page);
     await page.evaluate(() => (window as unknown as Window & { __contourFixtureFails: boolean }).__contourFixtureFails = false);
     await setSwitch(page, "contour-toggle", true);
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-contour-status", "ready");
-    await expect(page.getByTestId("export-scene")).toBeEnabled({ timeout: 60_000 });
+    await expectFrameReady(page);
     await selectToggle(page, "mode-poster");
     await expect(page.getByTestId("export-poster")).toBeEnabled({ timeout: 60_000 });
 });
@@ -1494,6 +1729,8 @@ test("blocks incomplete contour exports, retries terrain failure, and supports a
 test("keeps the editor usable at mobile width without horizontal overflow", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await openStudio(page);
+    await expectPosterPreviewRatio(page, "2:3");
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-poster-ratio", "2:3");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const previewBox = await page.locator(".preview-column").boundingBox();
     expect(previewBox!.width).toBeCloseTo(375, 0);
@@ -1544,6 +1781,8 @@ test("keeps the editor usable at mobile width without horizontal overflow", asyn
     await expect(page.getByTestId("contour-toggle")).toBeVisible();
     await openMobileTool(page, "settings");
     await expect(page.locator("#frame-size")).toHaveCount(0);
+    await expect(page.getByTestId("poster-ratio-2x3")).toHaveAttribute("aria-checked", "true");
+    await expectPosterResolution(page, 1200, 1800);
     const ratioOption = page.getByTestId("poster-ratio-16x9");
     await ratioOption.scrollIntoViewIfNeeded();
     await expect(ratioOption).toHaveAccessibleName(/16:9/);
@@ -1551,7 +1790,7 @@ test("keeps the editor usable at mobile width without horizontal overflow", asyn
     expect(ratioBox!.width).toBeGreaterThanOrEqual(44);
     expect(ratioBox!.height).toBeGreaterThanOrEqual(44);
     await selectPosterRatio(page, "16:9");
-    await expectPosterResolution(page, 3600, 2025);
+    await expectPosterResolution(page, 1800, 1013);
     await setPosterPixelDimension(page, "width", 1920, 1920, 1080);
     await closeMobileSettings(page);
     await expectPosterPreviewRatio(page, "16:9");
@@ -1577,8 +1816,9 @@ test("keeps the editor usable at mobile width without horizontal overflow", asyn
     expect(sizeBox!.height).toBeGreaterThanOrEqual(44);
     await selectFrameSize(page, "A3");
     await closeMobileSettings(page);
-    await expect(page.getByTestId("mobile-download")).toBeVisible();
-    await expect(page.getByTestId("mobile-download")).toBeEnabled();
+    await expect(page.getByTestId("mobile-download")).toHaveCount(0);
+    await expect(page.getByTestId("purchase-frame")).toBeVisible();
+    await expect(page.getByTestId("purchase-frame")).toBeEnabled();
     await selectToggle(page, "mode-poster");
     await expectPosterPreviewRatio(page, "16:9");
     await openMobileTool(page, "settings");
@@ -1587,7 +1827,7 @@ test("keeps the editor usable at mobile width without horizontal overflow", asyn
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("adjusts vector clarity in both themes and frame textures, adds real 3D terrain, and exports without refetching", async ({ page }) => {
+test("adjusts vector clarity in both themes and frame textures and adds real 3D terrain without refetching", async ({ page }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1440, height: 1000 });
     const terrainRequests: string[] = [];
@@ -1662,16 +1902,16 @@ test("adjusts vector clarity in both themes and frame textures, adds real 3D ter
 
     const frameMapRequestCount = mapRequests.length;
     await setMapClarity(page, 0);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(flatFrame);
     const lowFlatFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await setMapClarity(page, 100);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(lowFlatFrame);
     expect(await changedMapPixels(page, lowFlatFrame, await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png")))).toBeGreaterThan(100);
     expect(mapRequests).toHaveLength(frameMapRequestCount);
     await setMapClarity(page, 50);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
 
     // Exercise the real bundled DEM with the independent 2D contours and
     // baked hillshade disabled; typography moves in front of the terrain.
@@ -1681,7 +1921,7 @@ test("adjusts vector clarity in both themes and frame textures, adds real 3D ter
     await expect(sliderThumb(page, "terrain3d-strength")).toHaveAttribute("aria-valuenow", "3");
     await expect(page.getByTestId("contour-toggle")).toHaveAttribute("aria-checked", "false");
     await expect(studio).toHaveAttribute("data-contour-status", "off");
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect(frame).toHaveAttribute("data-typography-layer", "glass");
     await expect(frame).toHaveAttribute("data-typography-z", "24.08");
     await expect(frame).toHaveAttribute("data-typography-ready", "true");
@@ -1696,21 +1936,19 @@ test("adjusts vector clarity in both themes and frame textures, adds real 3D ter
     expect(terrainRequestCount).toBeGreaterThan(0);
     expect(terrainRequests.every(url => new URL(url).origin === new URL(baseURL).origin)).toBe(true);
 
-    // Changing only vector clarity must rebuild the draped terrain texture and
-    // the actual exported PNG while leaving the DEM mesh and glass text intact.
+    // Changing only vector clarity must rebuild the draped terrain texture
+    // while leaving the DEM mesh and glass text intact.
     const terrainMapRequestCount = mapRequests.length;
     await setMapClarity(page, 0);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     const lowTerrainFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await frame.screenshot({ path: "outputs/map-contrast-20261203/terrain-before-0.png" });
-    const lowTerrainExport = await pngDimensions(page, "export-scene");
     await setMapClarity(page, 100);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(lowTerrainFrame);
     await frame.screenshot({ path: "outputs/map-contrast-20261203/terrain-after-100.png" });
-    const highTerrainExport = await pngDimensions(page, "export-scene");
-    expect([highTerrainExport.width, highTerrainExport.height]).toEqual([lowTerrainExport.width, lowTerrainExport.height]);
-    expect(await changedMapPixels(page, `data:image/png;base64,${lowTerrainExport.data.toString("base64")}`, `data:image/png;base64,${highTerrainExport.data.toString("base64")}`)).toBeGreaterThan(1_000);
+    const highTerrainFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
+    expect(await changedMapPixels(page, lowTerrainFrame, highTerrainFrame)).toBeGreaterThan(100);
     expect(Number(await frame.getAttribute("data-terrain3d-max-height"))).toBeCloseTo(defaultHeight, 2);
     expect(Number(await frame.getAttribute("data-terrain3d-vertices"))).toBe(vertices);
     await expect(frame).toHaveAttribute("data-typography-layer", "glass");
@@ -1719,31 +1957,31 @@ test("adjusts vector clarity in both themes and frame textures, adds real 3D ter
     expect(mapRequests).toHaveLength(terrainMapRequestCount);
     expect(terrainRequests).toHaveLength(terrainRequestCount);
     await setMapClarity(page, 50);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
 
     const originalTitle = await page.getByTestId("frame-title").inputValue();
     const initialGlassFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await page.getByTestId("frame-title").fill("立体地形 · 山野纪念");
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(initialGlassFrame);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect(frame).toHaveAttribute("data-typography-layer", "glass");
     await expect(frame).toHaveAttribute("data-typography-ready", "true");
     const editedGlassFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await page.getByTestId("frame-title").fill(originalTitle);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(editedGlassFrame);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
 
     const strength = sliderThumb(page, "terrain3d-strength");
     await strength.focus();
     await page.keyboard.press("Home");
     await expect(strength).toHaveAttribute("aria-valuenow", "1");
     await expect.poll(async () => Number(await frame.getAttribute("data-terrain3d-max-height"))).toBeLessThan(defaultHeight);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     const subtleFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await page.keyboard.press("End");
     await expect(strength).toHaveAttribute("aria-valuenow", "5");
     await expect.poll(async () => Number(await frame.getAttribute("data-terrain3d-max-height"))).toBeGreaterThan(defaultHeight);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     const strongHeight = Number(await frame.getAttribute("data-terrain3d-max-height"));
     expect(strongHeight).toBeLessThanOrEqual(17.01);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(subtleFrame);
@@ -1751,12 +1989,9 @@ test("adjusts vector clarity in both themes and frame textures, adds real 3D ter
     const darkFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await page.getByTestId("theme-alpine").click();
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(darkFrame);
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     expect(Number(await frame.getAttribute("data-terrain3d-max-height"))).toBeCloseTo(strongHeight, 2);
     const lightFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
-    const exported = await pngDimensions(page, "export-scene");
-    expect(exported.name).toMatch(/-frame-A4\.png$/i);
-    expect(Math.max(exported.width, exported.height)).toBeGreaterThanOrEqual(1600);
     expect(terrainRequests).toHaveLength(terrainRequestCount);
 
     await page.getByTestId("theme-midnight").click();
@@ -1789,7 +2024,7 @@ test("adjusts vector clarity in both themes and frame textures, adds real 3D ter
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("blocks unavailable 3D terrain exports without a WebGL fallback, allows opt-out, and retries", async ({ page }) => {
+test("reports unavailable 3D terrain without a WebGL fallback, allows opt-out, and retries", async ({ page }) => {
     await page.addInitScript(() => {
         const state = window as unknown as Window & { __terrain3dFails: boolean; __terrain3dAttempts: number };
         state.__terrain3dFails = true;
@@ -1813,11 +2048,11 @@ test("blocks unavailable 3D terrain exports without a WebGL fallback, allows opt
     await expect(page.getByTestId("retry-terrain3d")).toBeVisible();
     await expect(studio).toHaveAttribute("data-webgl", "available");
     await expect(page.getByTestId("frame-webgl-canvas")).toBeVisible();
-    await expect(page.getByTestId("export-scene")).toBeDisabled();
+    await expect(studio).toHaveAttribute("data-ready", "false");
 
     await setSwitch(page, "terrain3d-toggle", false);
     await expect(studio).toHaveAttribute("data-terrain3d-status", "off");
-    await expect(page.getByTestId("export-scene")).toBeEnabled({ timeout: 60_000 });
+    await expectFrameReady(page);
     await setSwitch(page, "terrain3d-toggle", true);
     await expect(studio).toHaveAttribute("data-terrain3d-status", "unavailable");
     const failedAttempts = await page.evaluate(() => (window as unknown as Window & { __terrain3dAttempts: number }).__terrain3dAttempts);
@@ -1825,7 +2060,7 @@ test("blocks unavailable 3D terrain exports without a WebGL fallback, allows opt
     await page.evaluate(() => (window as unknown as Window & { __terrain3dFails: boolean }).__terrain3dFails = false);
     await page.getByTestId("retry-terrain3d").click();
     await expect(studio).toHaveAttribute("data-terrain3d-status", "ready", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     expect(await page.evaluate(() => (window as unknown as Window & { __terrain3dAttempts: number }).__terrain3dAttempts)).toBeGreaterThan(failedAttempts);
     await expect(studio).toHaveAttribute("data-webgl", "available");
 });
@@ -1898,9 +2133,9 @@ test("composites satellite raster pixels, adjusts opacity without refetching, an
     await expect(preview).not.toHaveAttribute("src", transparentPoster);
     await expect(page.getByTestId("mobile-download")).toBeEnabled();
     const exported = await pngDimensions(page, "export-poster");
-    expect(exported.name).toMatch(/-3x4-300dpi\.png$/i);
-    expect(exported.width).toBe(2700);
-    expect(exported.height).toBe(3600);
+    expect(exported.name).toMatch(/-2x3-300dpi\.png$/i);
+    expect(exported.width).toBe(1200);
+    expect(exported.height).toBe(1800);
     const exportedColours = await syntheticRasterPixels(page, `data:image/png;base64,${exported.data.toString("base64")}`);
     expect(exportedColours.magenta).toBeGreaterThan(1_000);
     expect(exportedColours.cyan).toBeGreaterThan(1_000);
@@ -1941,7 +2176,7 @@ test("composites satellite raster pixels, adjusts opacity without refetching, an
     expect(fixture.requests).toHaveLength(requestsAfterExport);
 });
 
-test("drapes satellite imagery over real DEM terrain while keeping both glass text areas and PNG export", async ({ page }) => {
+test("drapes satellite imagery over real DEM terrain while keeping both glass text areas", async ({ page }) => {
     test.setTimeout(150_000);
     const fixture = await syntheticSatelliteFixture(page);
     const terrainRequests: string[] = [];
@@ -1956,7 +2191,7 @@ test("drapes satellite imagery over real DEM terrain while keeping both glass te
     const canvas = page.getByTestId("frame-webgl-canvas");
     await expect(studio).toHaveAttribute("data-terrain3d-status", "ready", { timeout: 60_000 });
     await expect(frame).toHaveAttribute("data-typography-ready", "true");
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     const vectorTerrain = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     const height = Number(await frame.getAttribute("data-terrain3d-max-height"));
     expect(height).toBeGreaterThan(0);
@@ -1966,7 +2201,7 @@ test("drapes satellite imagery over real DEM terrain while keeping both glass te
 
     await page.getByTestId("map-style-satellite").click();
     await expect(studio).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(vectorTerrain);
     await expect(frame).toHaveAttribute("data-typography-layer", "glass");
     await expect(frame).toHaveAttribute("data-typography-z", "24.08");
@@ -1979,23 +2214,20 @@ test("drapes satellite imagery over real DEM terrain while keeping both glass te
     expect(terrainColours.cyan).toBeGreaterThan(100);
     await page.getByTestId("frame-title").fill("卫星地形 · 玻璃标题");
     await page.getByTestId("frame-subtitle").fill("GLASS LETTERING · ABOVE THE LANDSCAPE");
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(satelliteTerrain);
     const titledTerrain = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     const opacity = sliderThumb(page, "satellite-opacity");
     await opacity.focus();
     await page.keyboard.press("Home");
     await expect(opacity).toHaveAttribute("aria-valuenow", "0");
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(titledTerrain);
     await page.keyboard.press("End");
     await page.getByTestId("theme-alpine").click();
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await expect(frame).toHaveAttribute("data-typography-layer", "glass");
     await expect(frame).toHaveAttribute("data-typography-ready", "true");
-    const exported = await pngDimensions(page, "export-scene");
-    expect(exported.name).toMatch(/-frame-A4\.png$/i);
-    expect(Math.max(exported.width, exported.height)).toBeGreaterThanOrEqual(1600);
     expect(terrainRequests).toHaveLength(demRequestCount);
     await page.screenshot({ path: test.info().outputPath("synthetic-satellite-real-dem-glass.png"), fullPage: true });
 });
@@ -2066,8 +2298,8 @@ for (const esriUnavailable of [false, true]) {
         expect(fixture.requests).toHaveLength(requestsBeforeEdit);
 
         const exported = await pngDimensions(page, "export-poster");
-        expect(exported.width).toBe(2700);
-        expect(exported.height).toBe(3600);
+        expect(exported.width).toBe(1200);
+        expect(exported.height).toBe(1800);
         const exportCredit = await page.evaluate(({ width, height }) =>
             (window as unknown as Window & { __metricCanvasText: RecordedCanvasText[] }).__metricCanvasText
                 .filter(call => call.canvasWidth === width && call.canvasHeight === height)
@@ -2100,6 +2332,8 @@ test("blocks incomplete satellite exports even at zero opacity, recovers through
     const studio = page.getByTestId("route-frame-studio");
     await page.getByTestId("map-style-satellite").click();
     await expect(studio).toHaveAttribute("data-map-status", "unavailable", { timeout: 60_000 });
+    await expect(page.getByTestId("preview-loading")).toBeHidden();
+    await expect(page.getByTestId("preview-canvas")).toHaveAttribute("aria-busy", "false");
     await expect(page.getByTestId("export-poster")).toBeDisabled();
     await expect(page.getByTestId("retry-map")).toBeVisible();
     await sliderThumb(page, "satellite-opacity").focus();
@@ -2109,16 +2343,18 @@ test("blocks incomplete satellite exports even at zero opacity, recovers through
     await expect(page.getByTestId("export-poster")).toBeDisabled();
     await selectToggle(page, "mode-frame");
     await expect(studio).toHaveAttribute("data-map-status", "unavailable", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeDisabled();
+    await expect(page.getByTestId("preview-loading")).toBeHidden();
+    await expect(page.getByTestId("preview-canvas")).toHaveAttribute("aria-busy", "false");
+    await expect(page.getByTestId("frame-webgl-canvas")).toBeVisible();
 
     await page.getByTestId("map-style-vector").click();
     await expect(studio).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await page.getByTestId("map-style-satellite").click();
     await expect(studio).toHaveAttribute("data-map-status", "unavailable");
     await setSwitch(page, "map-toggle", false);
     await expect(studio).toHaveAttribute("data-map-status", "off");
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     await setSwitch(page, "map-toggle", true);
     await expect(studio).toHaveAttribute("data-map-status", "unavailable");
     const failedAttempts = await page.evaluate(() => (window as unknown as Window & { __satelliteAttempts: number }).__satelliteAttempts);
@@ -2126,11 +2362,64 @@ test("blocks incomplete satellite exports even at zero opacity, recovers through
     await page.evaluate(() => (window as unknown as Window & { __satelliteFails: boolean }).__satelliteFails = false);
     await page.getByTestId("retry-map").click();
     await expect(studio).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
-    await expect(page.getByTestId("export-scene")).toBeEnabled();
+    await expectFrameReady(page);
     expect(await page.evaluate(() => (window as unknown as Window & { __satelliteAttempts: number }).__satelliteAttempts)).toBeGreaterThan(failedAttempts);
     await selectToggle(page, "mode-poster");
     await expect(page.getByTestId("export-poster")).toBeEnabled({ timeout: 60_000 });
     await expect(studio).toHaveAttribute("data-map-status", "ready");
+});
+
+test("shows a mobile loading spinner, respects reduced motion, and stops after satellite failure", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await syntheticSatelliteFixture(page);
+    await page.addInitScript(() => {
+        const state = window as unknown as Window & { __releaseMobileSatellite: () => void; __mobileSatelliteWaiting: number };
+        state.__mobileSatelliteWaiting = 0;
+        const pending = new Promise<void>(resolve => { state.__releaseMobileSatellite = resolve; });
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (/^\/tools\/route-frame\/imagery\/\d+\/\d+\/\d+$/.test(new URL(requestUrl, location.href).pathname)) {
+                state.__mobileSatelliteWaiting++;
+                await pending;
+                return new Response("Synthetic imagery unavailable", { status: 503 });
+            }
+            return originalFetch(input, init);
+        };
+    });
+    await openStudio(page);
+    await openMobileTool(page, "layers");
+    await page.getByTestId("map-style-satellite").click();
+    await closeMobileSettings(page);
+    await expect.poll(() => page.evaluate(() => (window as unknown as Window & { __mobileSatelliteWaiting: number }).__mobileSatelliteWaiting)).toBeGreaterThan(0);
+
+    const studio = page.getByTestId("route-frame-studio");
+    const canvas = page.getByTestId("preview-canvas");
+    const loading = page.getByTestId("preview-loading");
+    const spinner = loading.locator("svg.loading-spinner");
+    await expect(studio).toHaveAttribute("data-map-status", "loading");
+    await expect(loading).toHaveCount(1);
+    await expect(loading).toBeVisible();
+    await expect(spinner).toBeVisible();
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    await expect(page.getByTestId("mobile-download")).toBeDisabled();
+    await expect(spinner).toHaveCSS("animation-name", "none");
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(() => spinner.evaluate(element => element.getAnimations().some(animation => animation.playState === "running"))).toBe(true);
+    const initialRotation = await spinner.evaluate(element => getComputedStyle(element).transform);
+    await expect.poll(() => spinner.evaluate(element => getComputedStyle(element).transform)).not.toBe(initialRotation);
+    await page.screenshot({ path: "test-results/loading-mobile.png" });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(spinner).toHaveCSS("animation-name", "none");
+    await expect(spinner).toBeVisible();
+
+    await page.evaluate(() => (window as unknown as Window & { __releaseMobileSatellite: () => void }).__releaseMobileSatellite());
+    await expect(studio).toHaveAttribute("data-map-status", "unavailable", { timeout: 60_000 });
+    await expect(loading).toBeHidden();
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
+    await expect(page.getByTestId("retry-map")).toBeVisible();
+    await expect(page.getByTestId("mobile-download")).toBeDisabled();
 });
 
 test("discards late satellite loading after vector selection and preserves photo priority and the imagery cache", async ({ page }) => {
@@ -2154,20 +2443,31 @@ test("discards late satellite loading after vector selection and preserves photo
     await openStudio(page);
     const studio = page.getByTestId("route-frame-studio");
     const preview = page.getByTestId("poster-preview");
+    const loading = page.getByTestId("preview-loading");
+    const canvas = page.getByTestId("preview-canvas");
     const vectorPoster = (await preview.getAttribute("src"))!;
     await page.getByTestId("map-style-satellite").click();
     await expect.poll(() => page.evaluate(() => (window as unknown as Window & { __satelliteWaiting: number }).__satelliteWaiting)).toBeGreaterThan(0);
     await expect(studio).toHaveAttribute("data-map-status", "loading");
+    await expect(loading).toHaveCount(1);
+    await expect(loading).toBeVisible();
+    await expect(canvas.locator("svg.loading-spinner")).toHaveCount(1);
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
     await expect(page.getByTestId("export-poster")).toBeDisabled();
+    await page.screenshot({ path: "test-results/loading-desktop.png" });
     await page.getByTestId("map-style-vector").click();
     await expect(studio).toHaveAttribute("data-map-status", "ready");
     await expect(page.getByTestId("export-poster")).toBeEnabled();
+    await expect(loading).toBeHidden();
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
     await expect(preview).toHaveAttribute("src", vectorPoster);
     await page.evaluate(() => (window as unknown as Window & { __releaseSatellite: () => void }).__releaseSatellite());
     await expect.poll(() => page.evaluate(() => (window as unknown as Window & { __satelliteFinished: number }).__satelliteFinished)).toBeGreaterThan(0);
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(page.getByTestId("map-style-vector")).toHaveAttribute("aria-pressed", "true");
     await expect(studio).toHaveAttribute("data-map-status", "ready");
+    await expect(loading).toBeHidden();
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
     await expect(preview).toHaveAttribute("src", vectorPoster);
 
     await page.getByTestId("map-style-satellite").click();
@@ -2253,9 +2553,9 @@ test("falls back from missing satellite coverage to usable imagery and remembers
     expect(attemptsAfterEdits.filter(zoom => zoom >= coverage.highestZoom)).toHaveLength(missingAttempts);
 
     const exported = await pngDimensions(page, "export-poster");
-    expect(exported.name).toMatch(/-3x4-300dpi\.png$/i);
-    expect(exported.width).toBe(2700);
-    expect(exported.height).toBe(3600);
+    expect(exported.name).toMatch(/-2x3-300dpi\.png$/i);
+    expect(exported.width).toBe(1200);
+    expect(exported.height).toBe(1800);
     const exportedColours = await syntheticRasterPixels(page, `data:image/png;base64,${exported.data.toString("base64")}`);
     expect(exportedColours.magenta).toBeGreaterThan(1_000);
     expect(exportedColours.cyan).toBeGreaterThan(1_000);
