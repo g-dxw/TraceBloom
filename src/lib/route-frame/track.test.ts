@@ -310,55 +310,57 @@ describe('frame projection', () => {
         }
     });
 
-    it('keeps ratio-based route, chart, statistics and credits within every poster without stretching geography', () => {
+    it.each(FRAME_POSTER_PRESETS.flatMap(({ ratio, width, height }) =>
+        (['classic', 'summit', 'ridge'] as const).flatMap(composition =>
+            [false, true].map(showStats => ({ ratio, width, height, composition, showStats })),
+        ),
+    ))('keeps $ratio $composition poster with showStats=$showStats within bounds without stretching geography', ({ ratio, width, height, composition, showStats }) => {
         const route = createSampleTrack();
         const worldY = (latitude: number) => (1 - Math.asinh(Math.tan(latitude * Math.PI / 180)) / Math.PI) / 2;
-        for (const { ratio, width, height } of FRAME_POSTER_PRESETS) for (const composition of ['classic', 'summit', 'ridge'] as const) for (const showStats of [false, true]) {
-            const layout = getPosterLayout(route, ratio, composition, showStats);
-            const { mapRect, poster, bounds } = layout;
-            expect(layout.width / layout.height).toBeCloseTo(width / height, 10);
-            expect(mapRect.width).toBeGreaterThan(0); expect(mapRect.height).toBeGreaterThan(0);
-            expect(mapRect.x).toBeGreaterThan(0); expect(mapRect.y).toBeGreaterThan(0);
-            expect(mapRect.x + mapRect.width).toBeLessThan(layout.width);
-            expect(mapRect.y + mapRect.height).toBeLessThan(poster!.creditY);
-            expect(mapRect.width / ((bounds.east - bounds.west) / 360)).toBeCloseTo(mapRect.height / (worldY(bounds.south) - worldY(bounds.north)), 4);
-            if (width >= height) {
-                expect(poster!.mode).toBe('split');
-                expect(mapRect.x).toBeGreaterThan(poster!.stats.x + poster!.stats.width);
-                expect(mapRect.width / layout.width).toBeGreaterThanOrEqual(0.62);
-                expect(mapRect.width / layout.width).toBeLessThanOrEqual(0.68);
-                expect(poster!.headingWidth).toBeCloseTo(layout.width - poster!.margin * 2, 8);
-                expect(poster!.headingMaxLines).toBe(1);
-                expect(mapRect.y).toBeGreaterThan(poster!.subtitleY);
-                expect(poster!.stats.y).toBeGreaterThan(poster!.subtitleY);
+        const layout = getPosterLayout(route, ratio, composition, showStats);
+        const { mapRect, poster, bounds } = layout;
+        expect(layout.width / layout.height).toBeCloseTo(width / height, 10);
+        expect(mapRect.width).toBeGreaterThan(0); expect(mapRect.height).toBeGreaterThan(0);
+        expect(mapRect.x).toBeGreaterThan(0); expect(mapRect.y).toBeGreaterThan(0);
+        expect(mapRect.x + mapRect.width).toBeLessThan(layout.width);
+        expect(mapRect.y + mapRect.height).toBeLessThan(poster!.creditY);
+        expect(mapRect.width / ((bounds.east - bounds.west) / 360)).toBeCloseTo(mapRect.height / (worldY(bounds.south) - worldY(bounds.north)), 4);
+        if (width >= height) {
+            expect(poster!.mode).toBe('split');
+            expect(mapRect.x).toBeGreaterThan(poster!.stats.x + poster!.stats.width);
+            expect(mapRect.width / layout.width).toBeGreaterThanOrEqual(0.62);
+            expect(mapRect.width / layout.width).toBeLessThanOrEqual(0.68);
+            expect(poster!.headingWidth).toBeCloseTo(layout.width - poster!.margin * 2, 8);
+            expect(poster!.headingMaxLines).toBe(1);
+            expect(mapRect.y).toBeGreaterThan(poster!.subtitleY);
+            expect(poster!.stats.y).toBeGreaterThan(poster!.subtitleY);
+        } else {
+            expect(poster!.mode).toBe('stacked');
+            expect(mapRect.y).toBeGreaterThan(poster!.subtitleY);
+        }
+        for (const point of route.segments.flat()) {
+            const p = layout.project(point);
+            expect(p.x).toBeGreaterThan(mapRect.x); expect(p.x).toBeLessThan(mapRect.x + mapRect.width);
+            expect(p.y).toBeGreaterThan(mapRect.y); expect(p.y).toBeLessThan(mapRect.y + mapRect.height);
+        }
+        if (showStats) {
+            const { elevation, stats, creditY } = poster!;
+            for (const rect of [elevation, stats]) {
+                expect(rect.x).toBeGreaterThan(0); expect(rect.y).toBeGreaterThan(0);
+                expect(rect.x + rect.width).toBeLessThan(layout.width);
+                expect(rect.y + rect.height).toBeLessThan(creditY);
+            }
+            expect(elevation.y).toBeGreaterThan(mapRect.y + mapRect.height);
+            if (poster!.mode === 'split') {
+                expect(elevation.x).toBeGreaterThanOrEqual(mapRect.x);
+                expect(stats.x + stats.width).toBeLessThan(mapRect.x);
+                expect(stats.x + stats.width).toBeLessThan(elevation.x);
             } else {
-                expect(poster!.mode).toBe('stacked');
-                expect(mapRect.y).toBeGreaterThan(poster!.subtitleY);
+                expect(stats.y).toBeGreaterThan(mapRect.y + mapRect.height);
+                expect(elevation.y + elevation.height).toBeLessThanOrEqual(stats.y);
             }
-            for (const point of route.segments.flat()) {
-                const p = layout.project(point);
-                expect(p.x).toBeGreaterThan(mapRect.x); expect(p.x).toBeLessThan(mapRect.x + mapRect.width);
-                expect(p.y).toBeGreaterThan(mapRect.y); expect(p.y).toBeLessThan(mapRect.y + mapRect.height);
-            }
-            if (showStats) {
-                const { elevation, stats, creditY } = poster!;
-                for (const rect of [elevation, stats]) {
-                    expect(rect.x).toBeGreaterThan(0); expect(rect.y).toBeGreaterThan(0);
-                    expect(rect.x + rect.width).toBeLessThan(layout.width);
-                    expect(rect.y + rect.height).toBeLessThan(creditY);
-                }
-                expect(elevation.y).toBeGreaterThan(mapRect.y + mapRect.height);
-                if (poster!.mode === 'split') {
-                    expect(elevation.x).toBeGreaterThanOrEqual(mapRect.x);
-                    expect(stats.x + stats.width).toBeLessThan(mapRect.x);
-                    expect(stats.x + stats.width).toBeLessThan(elevation.x);
-                } else {
-                    expect(stats.y).toBeGreaterThan(mapRect.y + mapRect.height);
-                    expect(elevation.y + elevation.height).toBeLessThanOrEqual(stats.y);
-                }
-            } else {
-                expect(mapRect.height).toBeGreaterThan(getPosterLayout(route, ratio, composition, true).mapRect.height);
-            }
+        } else {
+            expect(mapRect.height).toBeGreaterThan(getPosterLayout(route, ratio, composition, true).mapRect.height);
         }
     });
 
