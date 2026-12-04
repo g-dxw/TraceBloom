@@ -1,13 +1,17 @@
 import { base } from '$app/paths';
 import { frameMapWorldPoint, type FrameMapTile } from './map';
 import type { FrameLayout } from './types';
-import { FRAME_IMAGERY_PROVIDERS, orderFrameImageryProviders, type FrameImageryProvider } from './imagery-providers';
+import { FRAME_IMAGERY_PROVIDERS, orderFrameImageryProviders, type FrameImageryProvider, type FrameImageryProviderId } from './imagery-providers';
 
 export const FRAME_SATELLITE_ATTRIBUTION = '© 天地图';
 const TILE_SIZE = 256;
 const MAX_ZOOM = 18;
-const MAX_TILES = 64;
-const MAX_CACHED_TILES = 64;
+const MIN_TILES = 64;
+// A render can hold at most 96 MiB of decoded tiles and a 96 MiB mosaic.
+const MAX_TILES = 384;
+const MAX_TILE_AXIS = 32;
+// Keep a complete maximum-sized viewport reusable during design-only edits.
+const MAX_CACHED_TILES = MAX_TILES;
 const FETCH_CONCURRENCY = 6;
 const REQUEST_TIMEOUT_MS = 25_000;
 const RENDER_TIMEOUT_MS = 60_000;
@@ -54,12 +58,13 @@ export interface FrameSatellitePlan {
 
 export interface FrameSatelliteResult {
     status: 'ready' | 'unavailable';
+    provider?: FrameImageryProviderId;
     attribution: string;
     zoom: number;
     tiles: number;
 }
 
-/** Choose the lowest zoom meeting the physical output resolution, within a fixed tile budget. */
+/** Choose the lowest sufficient zoom within an output-sized, bounded tile budget. */
 export function getFrameSatellitePlan(layout: FrameLayout, pixelRatio = 3, maxZoom = MAX_ZOOM): FrameSatellitePlan {
     const { west, south, east, north } = layout.bounds;
     const { x, y, width, height } = layout.mapRect;
@@ -75,6 +80,13 @@ export function getFrameSatellitePlan(layout: FrameLayout, pixelRatio = 3, maxZo
     };
     if (!(world.width > 0 && world.width <= 1.000001 && world.height > 0)) throw new Error('Invalid satellite extent');
     const resolution = Math.max(width * pixelRatio / (TILE_SIZE * world.width), height * pixelRatio / (TILE_SIZE * world.height));
+    // Rounding the requested zoom up can double either target dimension; the
+    // extra tile accounts for grid alignment. Small previews keep the existing
+    // budget, while print output can retain real source detail. Source maxZoom
+    // still limits lower-resolution imagery such as EOX.
+    const tileBudget = Math.max(MIN_TILES, Math.min(MAX_TILES,
+        (Math.ceil(2 * width * pixelRatio / TILE_SIZE) + 1)
+        * (Math.ceil(2 * height * pixelRatio / TILE_SIZE) + 1)));
     // The tolerance prevents a round trip through latitude from promoting an exact power of two.
     const requestedZoom = Math.max(0, Math.min(maxZoom, Math.ceil(Math.log2(resolution) - 1e-10)));
     for (let zoom = requestedZoom; zoom >= 0; zoom--) {
@@ -83,8 +95,10 @@ export function getFrameSatellitePlan(layout: FrameLayout, pixelRatio = 3, maxZo
         const maxX = Math.ceil(world.right * count) - 1;
         const minY = Math.max(0, Math.floor(world.top * count));
         const maxY = Math.min(count - 1, Math.ceil(world.bottom * count) - 1);
+        const columns = maxX - minX + 1;
         const rows = Math.max(0, maxY - minY + 1);
-        if ((maxX - minX + 1) * rows > MAX_TILES) continue;
+        // Also bound long, thin canvases to 8192 pixels on either axis.
+        if (columns * rows > tileBudget || columns > MAX_TILE_AXIS || rows > MAX_TILE_AXIS) continue;
         const tiles: FrameMapTile[] = [];
         if (rows) for (let x = minX; x <= maxX; x++) {
             for (let y = minY; y <= maxY; y++) {
@@ -394,7 +408,7 @@ export async function drawFrameSatelliteMap(
             context.restore();
         }
         options.onStatus?.('ready');
-        return { status: 'ready', attribution: selectedProvider.attribution, zoom: plan.zoom, tiles: plan.tiles.length };
+        return { status: 'ready', provider: selectedProvider.id, attribution: selectedProvider.attribution, zoom: plan.zoom, tiles: plan.tiles.length };
     } catch (error) {
         aborted(options.signal);
         options.onStatus?.('unavailable');

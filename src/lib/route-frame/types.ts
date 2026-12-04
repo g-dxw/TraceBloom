@@ -1,4 +1,5 @@
 import type { FramePosterLayoutMetadata } from './canvas';
+import type { FrameImageryProviderId } from './imagery-providers';
 
 export type ClassicFrameTheme = 'midnight' | 'alpine' | 'ember' | 'noir' | 'blueprint' | 'atlas' | 'forest' | 'terracotta';
 export type ReferenceFrameTheme = 'nordic-frost' | 'desert-rose' | 'cyberpunk-neon' | 'sulfur-slate' | 'vintage-nautical' | 'lavender-mist' | 'carbon-fiber' | 'mediterranean-summer' | 'royal-velvet' | 'forest-moss' | 'cotton-candy' | 'brutalist-concrete' | 'solarized-dark' | 'matcha-latte' | 'red-alert' | 'gilded-noir' | 'ocean-abyss' | 'sakura-branch' | 'terra-clay' | 'glitch-purple';
@@ -11,6 +12,13 @@ export type FrameView = 'perspective' | 'front' | 'side';
 export type FrameMapStyleMode = 'vector' | 'satellite';
 export type FrameContourStatus = 'off' | 'loading' | 'ready' | 'empty' | 'unavailable';
 export type FrameTerrainStatus = 'off' | 'loading' | 'ready' | 'empty' | 'unavailable';
+export type FrameTerrainFailure = 'timeout' | 'network' | 'rate-limit' | 'source' | 'decode' | 'unsupported' | 'coverage' | 'complexity';
+export type FrameTerrainStyle = 'hillshade' | 'layered';
+
+export interface FrameSatelliteDetails {
+    provider: FrameImageryProviderId;
+    zoom: number;
+}
 
 export interface FramePoint {
     lat: number;
@@ -72,7 +80,11 @@ export interface FrameDesign {
     showContours?: boolean;
     /** 1 = sparse, 5 = dense; omitted designs use 3. */
     contourDensity?: number;
-    /** DEM hillshade strength while contours are enabled: 0 = off, 5 = strongest. */
+    /** Independent DEM terrain, composited before contours and the route. */
+    showTerrainOverlay?: boolean;
+    /** Smooth illumination or contour-height paper layers; omitted designs use hillshade. */
+    terrainStyle?: FrameTerrainStyle;
+    /** DEM terrain strength: 0 = off, 5 = strongest. */
     terrainShading?: number;
     /** Real terrain mesh in frame mode only; flat posters ignore this option. */
     showTerrain3d?: boolean;
@@ -131,7 +143,11 @@ export interface FramePosterOptions {
     signal?: AbortSignal;
     language?: 'zh' | 'en';
     onMapStatus?: (status: 'loading' | 'ready' | 'unavailable' | 'off') => void;
+    onSatelliteDetails?: (details: FrameSatelliteDetails) => void;
     onContourStatus?: (status: FrameContourStatus, intervalM?: number) => void;
+    onTerrainOverlayStatus?: (status: FrameTerrainStatus) => void;
+    onContourFailure?: (failure: FrameTerrainFailure) => void;
+    onTerrainOverlayFailure?: (failure: FrameTerrainFailure) => void;
     /** Credits for a real terrain surface prepared separately by the frame renderer. */
     terrainAttribution?: string;
     onAttribution?: (attribution: string) => void;

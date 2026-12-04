@@ -1,20 +1,122 @@
 import { base } from '$app/paths';
 import { BUNDLED_FRAME_TERRAIN as bundledTerrain } from './bundled-terrain';
-import { loadFrameTerrainTile } from './terrain';
+import { loadFrameTerrainTile, type FrameTerrainEncoding } from './terrain';
+import { fetchFrameTerrainResource, withFrameTerrainTimeout } from './terrain-request';
+import { classifyFrameTerrainFailure } from './terrain-diagnostics';
 import { drawFrameTerrainShade } from './hillshade';
+import { drawFrameLayeredTerrain } from './layered-terrain';
 import { getFrameContourStyle } from './contour-style';
-import type { FrameContourStatus, FrameLayout, FrameTheme } from './types';
+import { isFrameChinaBounds } from './imagery-providers';
+import type { FrameContourStatus, FrameLayout, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme } from './types';
 
 export type { FrameContourStatus } from './types';
 export const FRAME_CONTOUR_ATTRIBUTION = 'Terrain Tiles (Mapzen, AWS Open Data; USGS, NOAA)';
-const TILE_SIZE = 256;
 const MAX_TILES = 30;
+const TILE_CONCURRENCY = 6;
 const MAX_GRID_WIDTH = 320;
 const MAX_GRID_HEIGHT = 480;
 const MAX_SEGMENTS = 120_000;
 const MAX_WORK = 2_000_000;
 const gridCache = new Map<string, FrameContourGrid>();
+const pendingGrids = new Map<string, PendingGrid>();
+const recoveredGrids = new WeakSet<FrameContourGrid>();
+let gridRevision = 0;
 let bundledGrid: FrameContourGrid | undefined;
+
+export interface FrameRenderTerrainSource {
+    provider: 'maptiler' | 'terrarium' | 'tianditu';
+    encoding: FrameTerrainEncoding;
+    tileSize: 150 | 256 | 512;
+    tiling?: 'geographic';
+    minZoom: number;
+    maxZoom: number;
+    attribution: string;
+    template: string;
+}
+const TERRARIUM_SOURCE: FrameRenderTerrainSource = {
+    provider: 'terrarium', encoding: 'terrarium', tileSize: 256, minZoom: 0, maxZoom: 15,
+    attribution: FRAME_CONTOUR_ATTRIBUTION,
+    template: `${base}/tools/route-frame/terrain/terrarium/{z}/{x}/{y}`,
+};
+const SOURCE_TTL_MS = 60_000;
+const SOURCE_SUCCESS_TTL_MS = 24 * 60 * 60 * 1000;
+type TerrainRegion = 'global' | 'china';
+const terrainSources = new Map<TerrainRegion, { source: FrameRenderTerrainSource; expiresAt: number; failed: boolean }>();
+const pendingSources = new Map<TerrainRegion, Promise<FrameRenderTerrainSource>>();
+const retrySources = new Set<TerrainRegion>();
+
+interface PendingGrid {
+    promise: Promise<FrameContourGrid>;
+    controller: AbortController;
+    consumers: number;
+    cancelTimer?: ReturnType<typeof setTimeout>;
+}
+
+/** A caller owns its wait, rather than the shared request another preview needs. */
+function waitForTerrain<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    aborted(signal);
+    return new Promise<T>((resolve, reject) => {
+        const cancel = () => { cleanup(); reject(signal?.reason ?? new DOMException('Terrain rendering aborted', 'AbortError')); };
+        const cleanup = () => signal?.removeEventListener('abort', cancel);
+        signal?.addEventListener('abort', cancel, { once: true });
+        promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
+    });
+}
+
+/** Explicit retry bypasses outages while retaining successful metadata, grids and DEM tiles. */
+export function resetFrameTerrainFailures(): void {
+    for (const [region, entry] of terrainSources) if (entry.failed) terrainSources.delete(region);
+    retrySources.add('global'); retrySources.add('china');
+    gridRevision++;
+    for (const [key, grid] of gridCache) if (grid.provider === 'terrarium' || recoveredGrids.has(grid)) gridCache.delete(key);
+    for (const pending of pendingGrids.values()) {
+        clearTimeout(pending.cancelTimer);
+        pending.controller.abort();
+    }
+    pendingGrids.clear();
+}
+
+/** Keys and upstream domains stay behind a fixed same-origin terrain endpoint. */
+async function renderTerrainSource(signal: AbortSignal, fetcher: typeof fetch, region: TerrainRegion = 'global'): Promise<FrameRenderTerrainSource> {
+    aborted(signal);
+    const terrainSource = terrainSources.get(region);
+    if (terrainSource && terrainSource.expiresAt > Date.now()) return terrainSource.source;
+    let pendingSource = pendingSources.get(region);
+    if (!pendingSource) {
+        const retry = retrySources.delete(region);
+        const request = (async () => {
+            try {
+                const parameters = [region === 'china' ? 'region=china' : '', retry ? 'retry=1' : ''].filter(Boolean).join('&');
+                const response = await fetchFrameTerrainResource(`${base}/tools/route-frame/terrain/sources${parameters ? `?${parameters}` : ''}`, {
+                    fetcher, timeoutMs: 25_000, attempts: 2,
+                });
+                const metadata = await response.json();
+                const { provider, encoding, tileSize, minZoom, maxZoom, template, tiling } = metadata;
+                const expected = `${base}/tools/route-frame/terrain/${provider}/{z}/{x}/{y}`;
+                const native = provider === 'tianditu';
+                if (!['maptiler', 'terrarium', 'tianditu'].includes(provider) || template !== expected
+                    || encoding !== (native ? 'tianditu-int16' : provider === 'maptiler' ? 'mapbox-rgb' : 'terrarium')
+                    || (native ? region !== 'china' || tileSize !== 150 || tiling !== 'geographic' : ![256, 512].includes(tileSize) || tiling !== undefined)
+                    || !Number.isInteger(minZoom) || !Number.isInteger(maxZoom)
+                    || minZoom < (native ? 1 : 0) || minZoom > maxZoom || maxZoom > (native ? 12 : 15)) throw new Error('FRAME_TERRAIN_SOURCE');
+                const attribution = typeof metadata.attribution === 'string' ? metadata.attribution.replace(/<[^>]*>/g, '').trim() : '';
+                const source: FrameRenderTerrainSource = { provider, encoding, tileSize, minZoom, maxZoom, template,
+                    ...(native ? { tiling: 'geographic' as const } : {}),
+                    attribution: attribution || (native ? '© 天地图' : provider === 'terrarium' ? FRAME_CONTOUR_ATTRIBUTION : '© MapTiler © OpenStreetMap contributors') };
+                const failed = provider !== metadata.configuredProvider && ['maptiler', 'tianditu'].includes(metadata.configuredProvider);
+                terrainSources.set(region, { source, failed, expiresAt: Date.now() + (failed ? SOURCE_TTL_MS : SOURCE_SUCCESS_TTL_MS) });
+                return source;
+            } catch {
+                terrainSources.set(region, { source: TERRARIUM_SOURCE, failed: true, expiresAt: Date.now() + SOURCE_TTL_MS });
+                return TERRARIUM_SOURCE;
+            }
+        })();
+        pendingSource = request;
+        pendingSources.set(region, request);
+        void request.finally(() => { if (pendingSources.get(region) === request) pendingSources.delete(region); });
+    }
+    return waitForTerrain(pendingSource, signal);
+}
 
 export interface FrameContourWorld { left: number; top: number; right: number; bottom: number }
 export interface FrameContourGrid {
@@ -22,6 +124,8 @@ export interface FrameContourGrid {
     height: number;
     values: Float32Array;
     world: FrameContourWorld;
+    attribution?: string;
+    provider?: 'bundled' | 'terrarium' | 'maptiler' | 'tianditu';
 }
 export interface FrameContourSegment {
     /** Grid-relative coordinates in [0,1], independent of export resolution. */
@@ -83,7 +187,7 @@ export class FrameContourGeometryCache {
 const geometryCache = new FrameContourGeometryCache();
 
 function aborted(signal?: AbortSignal): void {
-    if (signal?.aborted) throw new DOMException('Contour rendering aborted', 'AbortError');
+    if (signal?.aborted) throw signal.reason ?? new DOMException('Contour rendering aborted', 'AbortError');
 }
 function validHeight(height: number): boolean {
     return Number.isFinite(height) && height >= -12_000 && height <= 10_000;
@@ -102,20 +206,35 @@ export function getFrameContourWorld(layout: FrameLayout): FrameContourWorld {
     return world;
 }
 
-export function getFrameContourPlan(layout: FrameLayout) {
+export function getFrameContourPlan(layout: FrameLayout, source: FrameRenderTerrainSource = TERRARIUM_SOURCE) {
     const world = getFrameContourWorld(layout);
-    for (let zoom = 15; zoom >= 0; zoom--) {
-        const count = 2 ** zoom, pixels = count * TILE_SIZE;
+    const { tileSize } = source;
+    for (let zoom = source.maxZoom; zoom >= source.minZoom; zoom--) {
+        const count = 2 ** zoom, pixels = count * tileSize;
+        if (source.tiling === 'geographic') {
+            const latitude = (y: number) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI;
+            const left = Math.floor(world.left * count), right = Math.floor(world.right * count);
+            const top = Math.max(0, Math.floor((90 - latitude(world.top)) / 360 * count));
+            const bottom = Math.min(count / 2 - 1, Math.floor((90 - latitude(world.bottom)) / 360 * count));
+            if ((right - left + 1) * Math.max(0, bottom - top + 1) > MAX_TILES) continue;
+            const tiles = [];
+            for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
+                const wrappedX = ((x % count) + count) % count;
+                tiles.push({ x, y, url: source.template.replace('{z}', String(zoom)).replace('{x}', String(wrappedX)).replace('{y}', String(y)) });
+            }
+            if (!tiles.length) throw new Error('FRAME_CONTOUR_BOUNDS');
+            return { world, zoom, tiles };
+        }
         // One neighbouring sample is needed for interpolation at the viewport edge.
-        const left = Math.floor((world.left * pixels - 1) / TILE_SIZE);
-        const right = Math.floor((world.right * pixels + 1) / TILE_SIZE);
-        const top = Math.max(0, Math.floor((world.top * pixels - 1) / TILE_SIZE));
-        const bottom = Math.min(count - 1, Math.floor((world.bottom * pixels + 1) / TILE_SIZE));
+        const left = Math.floor((world.left * pixels - 1) / tileSize);
+        const right = Math.floor((world.right * pixels + 1) / tileSize);
+        const top = Math.max(0, Math.floor((world.top * pixels - 1) / tileSize));
+        const bottom = Math.min(count - 1, Math.floor((world.bottom * pixels + 1) / tileSize));
         if ((right - left + 1) * Math.max(0, bottom - top + 1) > MAX_TILES) continue;
         const tiles = [];
         for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
             const wrappedX = ((x % count) + count) % count;
-            tiles.push({ x, y, url: `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${zoom}/${wrappedX}/${y}.png` });
+            tiles.push({ x, y, url: source.template.replace('{z}', String(zoom)).replace('{x}', String(wrappedX)).replace('{y}', String(y)) });
         }
         if (!tiles.length) throw new Error('FRAME_CONTOUR_BOUNDS');
         return { world, zoom, tiles };
@@ -195,14 +314,6 @@ export function extractFrameContours(grid: FrameContourGrid, density: number, si
     return { intervalM, segments };
 }
 
-async function fetchBytes(url: string, signal: AbortSignal, fetcher: typeof fetch): Promise<ArrayBuffer> {
-    const response = await fetcher(url, { signal });
-    if (!response.ok) throw new Error('FRAME_CONTOUR_HTTP');
-    const bytes = await response.arrayBuffer();
-    aborted(signal);
-    return bytes;
-}
-
 function sampleGrid(source: FrameContourGrid, world: FrameContourWorld, width: number, height: number): FrameContourGrid {
     const values = new Float32Array(width * height);
     const pixel = (x: number, y: number) => source.values[Math.min(source.height - 1, Math.max(0, y)) * source.width + Math.min(source.width - 1, Math.max(0, x))];
@@ -216,71 +327,225 @@ function sampleGrid(source: FrameContourGrid, world: FrameContourWorld, width: n
         values[y * width + x] = neighbours.every(validHeight)
             ? (neighbours[0] * (1 - dx) + neighbours[1] * dx) * (1 - dy) + (neighbours[2] * (1 - dx) + neighbours[3] * dx) * dy : NaN;
     }
-    return { width, height, values, world };
+    return { width, height, values, world, attribution: source.attribution, provider: source.provider };
 }
 
-async function loadGrid(layout: FrameLayout, signal: AbortSignal, fetcher: typeof fetch): Promise<FrameContourGrid> {
+async function remoteGrid(layout: FrameLayout, source: FrameRenderTerrainSource, width: number, height: number, signal: AbortSignal, fetcher: typeof fetch): Promise<FrameContourGrid> {
+    const plan = getFrameContourPlan(layout, source), tiles = new Map<string, Float32Array>();
+    const { tileSize } = source;
+    let cursor = 0;
+    const batchController = new AbortController();
+    const cancel = () => batchController.abort(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+    const batchSignal = batchController.signal;
+    try {
+        await Promise.all(Array.from({ length: Math.min(TILE_CONCURRENCY, plan.tiles.length) }, async () => {
+            while (cursor < plan.tiles.length) {
+                aborted(batchSignal);
+                const tile = plan.tiles[cursor++];
+                tiles.set(`${tile.x}/${tile.y}`, await loadFrameTerrainTile(tile.url, {
+                    signal: batchSignal, fetcher, encoding: source.encoding, tileSize,
+                }));
+            }
+        }));
+    } finally { signal.removeEventListener('abort', cancel); batchController.abort(); }
     aborted(signal);
-    const world = getFrameContourWorld(layout);
-    const key = Object.values(world).map(value => value.toFixed(11)).join('/');
-    const cached = gridCache.get(key);
-    if (cached) return cached;
+    const pixels = 2 ** plan.zoom * tileSize;
+    const values = new Float32Array(width * height);
+    if (source.tiling === 'geographic') {
+        const count = 2 ** plan.zoom;
+        for (let y = 0; y < height; y++) {
+            const wy = plan.world.top + (plan.world.bottom - plan.world.top) * y / (height - 1);
+            const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * wy))) * 180 / Math.PI;
+            const ty = (90 - latitude) / 360 * count, tileY = Math.floor(ty);
+            const sy = (ty - tileY) * (tileSize - 1), iy = Math.floor(sy), dy = sy - iy;
+            for (let x = 0; x < width; x++) {
+                const tx = (plan.world.left + (plan.world.right - plan.world.left) * x / (width - 1)) * count;
+                const tileX = Math.floor(tx), tile = tiles.get(`${tileX}/${tileY}`);
+                const sx = (tx - tileX) * (tileSize - 1), ix = Math.floor(sx), dx = sx - ix;
+                const at = (px: number, py: number) => tile?.[Math.min(tileSize - 1, py) * tileSize + Math.min(tileSize - 1, px)] ?? NaN;
+                const neighbours = [at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1)];
+                values[y * width + x] = neighbours.every(validHeight)
+                    ? (neighbours[0] * (1 - dx) + neighbours[1] * dx) * (1 - dy) + (neighbours[2] * (1 - dx) + neighbours[3] * dx) * dy : NaN;
+            }
+        }
+        if (!values.every(validHeight)) throw new Error('FRAME_CONTOUR_COVERAGE');
+        return { width, height, values, world: plan.world, attribution: source.attribution, provider: source.provider };
+    }
+    const pixel = (x: number, y: number) => {
+        const tileX = Math.floor(x / tileSize), tileY = Math.floor(y / tileSize);
+        return tiles.get(`${tileX}/${tileY}`)?.[(y - tileY * tileSize) * tileSize + x - tileX * tileSize] ?? NaN;
+    };
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const px = (plan.world.left + (plan.world.right - plan.world.left) * x / (width - 1)) * pixels - 0.5;
+        const py = (plan.world.top + (plan.world.bottom - plan.world.top) * y / (height - 1)) * pixels - 0.5;
+        const ix = Math.floor(px), iy = Math.floor(py), dx = px - ix, dy = py - iy;
+        const neighbours = [pixel(ix, iy), pixel(ix + 1, iy), pixel(ix, iy + 1), pixel(ix + 1, iy + 1)];
+        values[y * width + x] = neighbours.every(validHeight)
+            ? (neighbours[0] * (1 - dx) + neighbours[1] * dx) * (1 - dy) + (neighbours[2] * (1 - dx) + neighbours[3] * dx) * dy : NaN;
+    }
+    // Keep only viewport samples; huge tile mosaics never become a second allocation.
+    // A partially valid grid cannot build a physical surface. Never cache a
+    // damaged viewport that would keep failing every subsequent explicit retry.
+    if (!values.every(validHeight)) throw new Error('FRAME_CONTOUR_COVERAGE');
+    return { width, height, values, world: plan.world, attribution: source.attribution, provider: source.provider };
+}
+
+async function remoteGridWithFallback(layout: FrameLayout, source: FrameRenderTerrainSource, width: number, height: number, signal: AbortSignal, fetcher: typeof fetch): Promise<FrameContourGrid> {
+    try { return await remoteGrid(layout, source, width, height, signal, fetcher); }
+    catch (error) {
+        aborted(signal);
+        if (source.provider === 'tianditu') {
+            const plan = getFrameContourPlan(layout, source);
+            if (plan.zoom > source.minZoom) {
+                try {
+                    const grid = await remoteGrid(layout, { ...source, maxZoom: plan.zoom - 1 }, width, height, signal, fetcher);
+                    recoveredGrids.add(grid);
+                    return grid;
+                } catch { aborted(signal); }
+            }
+            // Missing domestic coverage can still use the configured global source.
+            source = await renderTerrainSource(signal, fetcher);
+            if (source.provider === 'maptiler') {
+                try {
+                    const grid = await remoteGrid(layout, source, width, height, signal, fetcher);
+                    recoveredGrids.add(grid);
+                    return grid;
+                } catch { aborted(signal); }
+            }
+        }
+        const fallbackPlan = getFrameContourPlan(layout, TERRARIUM_SOURCE);
+        if (source.provider === 'terrarium' && fallbackPlan.zoom <= TERRARIUM_SOURCE.minZoom) throw error;
+        // Recover with fewer requests after the primary source's bounded retries.
+        const grid = await remoteGrid(layout, { ...TERRARIUM_SOURCE, maxZoom: Math.max(0, fallbackPlan.zoom - 1) }, width, height, signal, fetcher);
+        recoveredGrids.add(grid);
+        return grid;
+    }
+}
+
+async function buildGrid(layout: FrameLayout, world: FrameContourWorld, signal: AbortSignal, fetcher: typeof fetch): Promise<FrameContourGrid> {
+    const bundledWorld = bundledTerrain.world;
+    const local = world.left >= bundledWorld.left && world.right <= bundledWorld.right && world.top >= bundledWorld.top && world.bottom <= bundledWorld.bottom;
+    const source = local ? TERRARIUM_SOURCE : await renderTerrainSource(signal, fetcher, isFrameChinaBounds(layout.bounds) ? 'china' : 'global');
     const aspect = (world.bottom - world.top) / (world.right - world.left);
     const width = Math.max(2, Math.round(Math.min(MAX_GRID_WIDTH, MAX_GRID_HEIGHT / aspect)));
     const height = Math.max(2, Math.round(Math.min(MAX_GRID_HEIGHT, MAX_GRID_WIDTH * aspect)));
-    const bundledWorld = bundledTerrain.world;
     let grid: FrameContourGrid;
-    if (world.left >= bundledWorld.left && world.right <= bundledWorld.right && world.top >= bundledWorld.top && world.bottom <= bundledWorld.bottom) {
+    if (local) {
         if (!bundledGrid) {
-            const bytes = await fetchBytes(`${base}/route-frame/terrain/gulangyu/elevation-dm.bin`, signal, fetcher);
+            const bytes = await (await fetchFrameTerrainResource(`${base}/route-frame/terrain/gulangyu/elevation-dm.bin`, { signal, fetcher })).arrayBuffer();
             if (bytes.byteLength !== bundledTerrain.width * bundledTerrain.height * 2) throw new Error('FRAME_CONTOUR_GRID');
             const values = new Float32Array(bundledTerrain.width * bundledTerrain.height), view = new DataView(bytes);
             for (let index = 0; index < values.length; index++) {
                 const value = view.getInt16(index * 2, true);
                 values[index] = value === -32768 ? NaN : value / 10;
             }
-            bundledGrid = { width: bundledTerrain.width, height: bundledTerrain.height, values, world: bundledWorld };
+            bundledGrid = { width: bundledTerrain.width, height: bundledTerrain.height, values, world: bundledWorld,
+                attribution: FRAME_CONTOUR_ATTRIBUTION, provider: 'bundled' };
         }
         grid = sampleGrid(bundledGrid, world, width, height);
     } else {
-        const plan = getFrameContourPlan(layout), tiles = new Map<string, Float32Array>();
-        let cursor = 0;
-        await Promise.all(Array.from({ length: Math.min(6, plan.tiles.length) }, async () => {
-            while (cursor < plan.tiles.length) {
-                aborted(signal);
-                const tile = plan.tiles[cursor++];
-                const tileSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-                tiles.set(`${tile.x}/${tile.y}`, await loadFrameTerrainTile(tile.url, { signal: tileSignal, fetcher }));
-            }
-        }));
-        aborted(signal);
-        const pixels = 2 ** plan.zoom * TILE_SIZE;
-        const values = new Float32Array(width * height);
-        const pixel = (x: number, y: number) => {
-            const tileX = Math.floor(x / TILE_SIZE), tileY = Math.floor(y / TILE_SIZE);
-            return tiles.get(`${tileX}/${tileY}`)?.[(y - tileY * TILE_SIZE) * TILE_SIZE + x - tileX * TILE_SIZE] ?? NaN;
-        };
-        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-            const px = (world.left + (world.right - world.left) * x / (width - 1)) * pixels - 0.5;
-            const py = (world.top + (world.bottom - world.top) * y / (height - 1)) * pixels - 0.5;
-            const ix = Math.floor(px), iy = Math.floor(py), dx = px - ix, dy = py - iy;
-            const neighbours = [pixel(ix, iy), pixel(ix + 1, iy), pixel(ix, iy + 1), pixel(ix + 1, iy + 1)];
-            values[y * width + x] = neighbours.every(validHeight)
-                ? (neighbours[0] * (1 - dx) + neighbours[1] * dx) * (1 - dy) + (neighbours[2] * (1 - dx) + neighbours[3] * dx) * dy : NaN;
-        }
-        // Keep only viewport samples; huge tile mosaics never become a second allocation.
-        grid = { width, height, values, world };
+        grid = await remoteGridWithFallback(layout, source, width, height, signal, fetcher);
     }
     aborted(signal);
-    if (!grid.values.some(validHeight)) throw new Error('FRAME_CONTOUR_EMPTY_DATA');
-    gridCache.set(key, grid);
-    while (gridCache.size > 8) gridCache.delete(gridCache.keys().next().value!);
+    if (!grid.values.every(validHeight)) throw new Error('FRAME_CONTOUR_COVERAGE');
     return grid;
+}
+
+async function loadGrid(layout: FrameLayout, signal: AbortSignal | undefined, fetcher: typeof fetch): Promise<FrameContourGrid> {
+    aborted(signal);
+    const world = getFrameContourWorld(layout);
+    const viewportKey = Object.values(world).map(value => value.toFixed(11)).join('/');
+    const cached = gridCache.get(viewportKey);
+    if (cached) {
+        gridCache.delete(viewportKey); gridCache.set(viewportKey, cached);
+        return cached;
+    }
+    let pending = pendingGrids.get(viewportKey);
+    if (!pending) {
+        const revision = gridRevision;
+        const controller = new AbortController();
+        // Source metadata is not yet resolved. A 512px source can select more
+        // tiles than the default 256px plan, so allow all possible primary waves.
+        // Includes two attempts per tile, metadata and the actual fallback plan.
+        const plan = getFrameContourPlan(layout);
+        const recovery = getFrameContourPlan(layout, { ...TERRARIUM_SOURCE, maxZoom: Math.max(0, plan.zoom - 1) });
+        const primaryWaves = Math.ceil(MAX_TILES / TILE_CONCURRENCY) * (isFrameChinaBounds(layout.bounds) ? 3 : 1);
+        const waves = primaryWaves + Math.ceil(recovery.tiles.length / TILE_CONCURRENCY);
+        const timeoutMs = Math.max(90_000, waves * 45_000 + 80_000);
+        const task: PendingGrid = { controller, consumers: 0, promise: undefined! };
+        task.promise = withFrameTerrainTimeout(taskSignal => buildGrid(layout, world, taskSignal, fetcher), {
+            signal: controller.signal, timeoutMs,
+        }).then(grid => {
+            if (revision === gridRevision && !controller.signal.aborted) {
+                gridCache.set(viewportKey, grid);
+                while (gridCache.size > 8) gridCache.delete(gridCache.keys().next().value!);
+            }
+            return grid;
+        }).finally(() => {
+            clearTimeout(task.cancelTimer);
+            if (pendingGrids.get(viewportKey) === task) pendingGrids.delete(viewportKey);
+        });
+        pendingGrids.set(viewportKey, task);
+        pending = task;
+    }
+    const task = pending;
+    clearTimeout(task.cancelTimer);
+    task.consumers++;
+    try { return await waitForTerrain(task.promise, signal); }
+    finally {
+        task.consumers--;
+        if (!task.consumers && pendingGrids.get(viewportKey) === task) {
+            // Svelte cancels the previous render before starting the next one.
+            // Give that render a chance to subscribe to the very same viewport.
+            task.cancelTimer = setTimeout(() => {
+                if (!task.consumers && pendingGrids.get(viewportKey) === task) task.controller.abort();
+            }, 500);
+        }
+    }
 }
 
 /** Shared DEM viewport for contours and the optional physical frame surface. */
 export function loadFrameTerrainGrid(layout: FrameLayout, options: { signal?: AbortSignal; fetcher?: typeof fetch } = {}): Promise<FrameContourGrid> {
     return loadGrid(layout, options.signal ?? new AbortController().signal, options.fetcher ?? fetch);
+}
+
+/** Independent measured terrain: no source-track mutation. */
+export async function drawFrameTerrainLayer(
+    context: CanvasRenderingContext2D,
+    layout: FrameLayout,
+    theme: FrameTheme,
+    options: { signal?: AbortSignal; fetcher?: typeof fetch; terrainShading?: number; terrainStyle?: FrameTerrainStyle; contourDensity?: number; onStatus?: (status: FrameTerrainStatus) => void; onFailure?: (failure: FrameTerrainFailure) => void } = {},
+): Promise<{ status: FrameTerrainStatus; attribution: string; provider?: FrameContourGrid['provider'] }> {
+    aborted(options.signal);
+    const strength = Math.min(5, Math.max(0, Number.isFinite(options.terrainShading) ? options.terrainShading! : 3));
+    if (!strength) {
+        options.onStatus?.('off');
+        return { status: 'off', attribution: '' };
+    }
+    options.onStatus?.('loading');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    try {
+        const grid = await loadGrid(layout, controller.signal, options.fetcher ?? fetch);
+        aborted(controller.signal);
+        const { minimum, maximum } = range(grid);
+        const status = maximum - minimum < 0.05 ? 'empty' : 'ready';
+        if (options.terrainStyle === 'layered') drawFrameLayeredTerrain(context, grid, layout, theme, strength, options.contourDensity ?? 3);
+        else drawFrameTerrainShade(context, grid, layout, theme, strength);
+        options.onStatus?.(status);
+        return { status, attribution: grid.attribution ?? FRAME_CONTOUR_ATTRIBUTION, provider: grid.provider };
+    } catch (error) {
+        aborted(options.signal);
+        options.onFailure?.(classifyFrameTerrainFailure(error));
+        options.onStatus?.('unavailable');
+        return { status: 'unavailable', attribution: '' };
+    } finally {
+        controller.abort();
+        options.signal?.removeEventListener('abort', cancel);
+    }
 }
 
 /** Theme-matched real contours, painted atomically before the route and type. */
@@ -289,14 +554,13 @@ export async function drawFrameContours(
     layout: FrameLayout,
     theme: FrameTheme,
     density: number,
-    options: { signal?: AbortSignal; fetcher?: typeof fetch; terrainShading?: number; onStatus?: (status: FrameContourStatus, intervalM?: number) => void } = {},
+    options: { signal?: AbortSignal; fetcher?: typeof fetch; terrainShading?: number; onStatus?: (status: FrameContourStatus, intervalM?: number) => void; onFailure?: (failure: FrameTerrainFailure) => void } = {},
 ): Promise<{ status: FrameContourStatus; intervalM: number; attribution: string }> {
     aborted(options.signal);
     options.onStatus?.('loading');
     const controller = new AbortController();
     const cancel = () => controller.abort();
     options.signal?.addEventListener('abort', cancel, { once: true });
-    const timeout = setTimeout(() => controller.abort(), 60_000);
     try {
         const grid = await loadGrid(layout, controller.signal, options.fetcher ?? fetch);
         aborted(controller.signal);
@@ -307,7 +571,7 @@ export async function drawFrameContours(
         drawFrameTerrainShade(context, grid, layout, theme, options.terrainShading ?? 3);
         if (!geometry.segments.length) {
             options.onStatus?.('empty', geometry.intervalM);
-            return { status: 'empty', intervalM: geometry.intervalM, attribution: FRAME_CONTOUR_ATTRIBUTION };
+            return { status: 'empty', intervalM: geometry.intervalM, attribution: grid.attribution ?? FRAME_CONTOUR_ATTRIBUTION };
         }
         const style = getFrameContourStyle(theme, selected), scale = layout.width / 210;
         const { mapRect } = layout;
@@ -339,13 +603,14 @@ export async function drawFrameContours(
             }
         } finally { context.restore(); }
         options.onStatus?.('ready', geometry.intervalM);
-        return { status: 'ready', intervalM: geometry.intervalM, attribution: FRAME_CONTOUR_ATTRIBUTION };
+        return { status: 'ready', intervalM: geometry.intervalM, attribution: grid.attribution ?? FRAME_CONTOUR_ATTRIBUTION };
     } catch (error) {
         aborted(options.signal);
+        options.onFailure?.(classifyFrameTerrainFailure(error));
         options.onStatus?.('unavailable');
         return { status: 'unavailable', intervalM: 0, attribution: '' };
     } finally {
-        controller.abort(); clearTimeout(timeout);
+        controller.abort();
         options.signal?.removeEventListener('abort', cancel);
     }
 }

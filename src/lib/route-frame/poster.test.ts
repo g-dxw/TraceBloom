@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawFrameVectorMap } from './map';
 import { drawFrameSatelliteMap } from './satellite';
-import { drawFrameContours } from './contours';
+import { drawFrameContours, drawFrameTerrainLayer } from './contours';
 import { createSampleTrack, getFrameLayout, getPosterLayout, parseFrameTrack } from './track';
 import { prepareFrameTrack } from './prepare';
 import { simplifyFrameDisplayTrack } from './display';
@@ -12,9 +12,13 @@ import type { FrameDesign } from './types';
 
 vi.mock('./map', () => ({ drawFrameVectorMap: vi.fn() }));
 vi.mock('./satellite', () => ({ drawFrameSatelliteMap: vi.fn() }));
-vi.mock('./contours', () => ({ drawFrameContours: vi.fn() }));
+vi.mock('./contours', () => ({ drawFrameContours: vi.fn(), drawFrameTerrainLayer: vi.fn() }));
 
 beforeEach(() => {
+    vi.mocked(drawFrameTerrainLayer).mockImplementation(async (_context, _layout, _theme, options) => {
+        options?.onStatus?.('loading'); options?.onStatus?.('ready');
+        return { status: 'ready', attribution: '© MapTiler © OpenStreetMap contributors' };
+    });
     vi.mocked(drawFrameSatelliteMap).mockImplementation(async (_context, _layout, options) => {
         options?.onStatus?.('loading'); options?.onStatus?.('ready');
         return { status: 'ready', attribution: '© 天地图', zoom: 16, tiles: 24 };
@@ -57,7 +61,7 @@ function canvasFixture(realisticFont = false) {
                 return { width: realisticFont ? [...value].reduce((sum, character) => sum + size * (character >= '\u2e80' ? 1 : character === ' ' ? 0.24 : 0.47), 0) : value.length * 1.5 };
             },
             fillText: vi.fn((value: string, x: number, y: number) => { text.push({ text: value, x, y, font: context.font }); textAlphas.push(context.globalAlpha); }),
-            stroke: () => { strokeWidths.push(context.lineWidth); strokeColors.push(context.strokeStyle); strokeAlphas.push(context.globalAlpha); },
+            stroke: vi.fn(() => { strokeWidths.push(context.lineWidth); strokeColors.push(context.strokeStyle); strokeAlphas.push(context.globalAlpha); }),
             strokeWidths, strokeColors, strokeAlphas, drawImageAlphas, fillRectAlphas, fillRectComposites, fillAlphas, textAlphas, text, radialStops, linearStops,
         };
         return context;
@@ -280,6 +284,171 @@ describe('separate front-glass typography', () => {
 });
 
 describe('optional geographic contours in the shared poster renderer', () => {
+    it.each([0, 50, 100])('protects portrait lettering over layered terrain at mask opacity %s after every geographic layer', async (maskOpacity) => {
+        const track = createSampleTrack(), measurements = JSON.stringify(track);
+        for (const showMap of [true, false]) for (const theme of ['midnight', 'alpine'] as const) {
+            const fixture = canvasFixture();
+            const paper = () => fixture.contexts[0];
+            vi.mocked(drawFrameTerrainLayer).mockImplementation(async (context, _layout, _theme, options) => {
+                // Neither geographic layer may receive the lettering's protection wash.
+                expect(paper().fillRect.mock.calls).toHaveLength(1);
+                context.strokeStyle = '#measured-terrain'; context.stroke();
+                options?.onStatus?.('ready');
+                return { status: 'ready', attribution: '© MapTiler' };
+            });
+            vi.mocked(drawFrameContours).mockImplementation(async (context, _layout, _theme, _density, options) => {
+                expect(paper().fillRect.mock.calls).toHaveLength(1);
+                context.strokeStyle = '#measured-contours'; context.stroke();
+                options?.onStatus?.('ready', 10);
+                return { status: 'ready', intervalM: 10, attribution: '© MapTiler' };
+            });
+            const design: FrameDesign = {
+                ...plainDesign, posterRatio: '2:3', theme, showMap, showTerrainOverlay: true,
+                terrainStyle: 'layered', terrainShading: 4, showContours: true, maskOpacity,
+            };
+            const context = fixture.contextFor(await renderFramePoster(track, design));
+            const layout = getPosterLayout(track, '2:3', 'classic', false);
+            expect(context.fillRect).toHaveBeenCalledWith(0, 0, layout.width, layout.poster!.fadeTopEnd);
+            expect(context.fillRect).toHaveBeenCalledWith(0, layout.poster!.fadeBottomStart, layout.width, layout.height - layout.poster!.fadeBottomStart);
+            const stops = maskStopAlphas(context);
+            expect(stops).toHaveLength(6);
+            for (const [index, alpha] of [0.94, 0.88, 0, 0, 0.9, 0.98].entries()) expect(stops[index]).toBeCloseTo(alpha * maskOpacity / 100, 10);
+
+            expect(context.strokeColors).toEqual(['#measured-terrain', '#measured-contours', getFramePalette(theme).route]);
+            const [terrainOrder, contourOrder, routeOrder] = context.stroke.mock.invocationCallOrder;
+            const [topMaskOrder, bottomMaskOrder] = context.fillRect.mock.invocationCallOrder.slice(1, 3);
+            expect(topMaskOrder).toBeGreaterThan(contourOrder);
+            expect(bottomMaskOrder).toBeGreaterThan(topMaskOrder);
+            expect(routeOrder).toBeGreaterThan(bottomMaskOrder);
+            expect(terrainOrder).toBeLessThan(contourOrder);
+            expect(context.fillText.mock.invocationCallOrder[0]).toBeGreaterThan(routeOrder);
+            expect(context.textAlphas.every(alpha => alpha === 1)).toBe(true);
+            expect(context.strokeAlphas).toEqual([1, 1, 1]);
+            if (showMap) {
+                const map = fixture.contextFor(context.drawImage.mock.calls[0][0] as HTMLCanvasElement);
+                expect(map.createLinearGradient).not.toHaveBeenCalled();
+                expect(context.drawImageAlphas).toEqual([getFramePalette(theme).mapOpacity]);
+            }
+        }
+        expect(JSON.stringify(track)).toBe(measurements);
+    });
+
+    it('leaves the rear layered texture complete and puts terrain-only text protection on the glass', async () => {
+        const track = createSampleTrack();
+        for (const showMap of [true, false]) {
+            const fixture = canvasFixture();
+            const design: FrameDesign = { ...plainDesign, showMap, showTerrainOverlay: true, terrainStyle: 'layered', terrainShading: 4, maskOpacity: 50 };
+            const rear = fixture.contextFor(await renderFramePoster(track, design, { includeTypography: false, includeRoute: false }));
+            const glass = fixture.contextFor(await renderFrameTypography(track, design));
+            expect(rear.fillRect.mock.calls).toEqual([[0, 0, 210, 297]]);
+            expect(rear.createLinearGradient).not.toHaveBeenCalled();
+            expect(rear.text).toEqual([]);
+            const stops = maskStopAlphas(glass);
+            expect(stops).toHaveLength(6);
+            for (const [index, alpha] of [0.94, 0.88, 0, 0, 0.9, 0.98].entries()) expect(stops[index]).toBeCloseTo(alpha * 0.5, 10);
+            expect(glass.text.length).toBeGreaterThan(0);
+            expect(glass.textAlphas.every(alpha => alpha === 1)).toBe(true);
+        }
+    });
+
+    it('does not add text protection when both the map and terrain paint are off', async () => {
+        const fixture = canvasFixture();
+        await renderFramePoster(createSampleTrack(), { ...plainDesign, showTerrainOverlay: true, terrainStyle: 'layered', terrainShading: 0 });
+        expect(fixture.contexts[0].createLinearGradient).not.toHaveBeenCalled();
+        expect(fixture.contexts[0].fillRect.mock.calls).toEqual([[0, 0, 210, 297], [14, 40.5, 22, 1.1]]);
+    });
+
+    it('protects photo-backed layered terrain with its original fades while keeping rear photo textures unmasked', async () => {
+        vi.stubGlobal('Image', class {
+            naturalWidth = 1200; naturalHeight = 1800;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            set src(value: string) { if (value) queueMicrotask(() => this.onload?.()); }
+        });
+        const track = createSampleTrack();
+        for (const maskOpacity of [0, 50, 100]) {
+            const fixture = canvasFixture();
+            vi.mocked(drawFrameTerrainLayer).mockImplementation(async (context, _layout, _theme, options) => {
+                expect(fixture.contexts[0].createLinearGradient).not.toHaveBeenCalled();
+                context.strokeStyle = '#measured-terrain'; context.stroke();
+                options?.onStatus?.('ready');
+                return { status: 'ready', attribution: '© MapTiler' };
+            });
+            const design: FrameDesign = {
+                ...plainDesign, posterRatio: '2:3', photoDataUrl: 'data:image/png;base64,cGhvdG8=',
+                photoSaturation: 100, photoOpacity: 40, showTerrainOverlay: true,
+                terrainStyle: 'layered', terrainShading: 4, maskOpacity,
+            };
+            const paper = fixture.contextFor(await renderFramePoster(track, design));
+            const stops = maskStopAlphas(paper);
+            expect(stops).toHaveLength(6);
+            for (const [index, alpha] of [0.9, 0.8, 0, 0, 0.85, 0.96].entries()) expect(stops[index]).toBeCloseTo(alpha * maskOpacity / 100, 10);
+            expect(paper.drawImageAlphas).toEqual([0.4]);
+            expect(paper.fillRect.mock.invocationCallOrder[1]).toBeGreaterThan(paper.stroke.mock.invocationCallOrder[0]);
+            expect(paper.textAlphas.every(alpha => alpha === 1)).toBe(true);
+
+            const rearFixture = canvasFixture();
+            vi.mocked(drawFrameTerrainLayer).mockImplementation(async (_context, _layout, _theme, options) => {
+                options?.onStatus?.('ready');
+                return { status: 'ready', attribution: '© MapTiler' };
+            });
+            const rear = rearFixture.contextFor(await renderFramePoster(track, design, { includeTypography: false, includeRoute: false }));
+            expect(rear.createLinearGradient).not.toHaveBeenCalled();
+            expect(rear.drawImageAlphas).toEqual([0.4]);
+            expect(rear.text).toEqual([]);
+        }
+    });
+
+    it('paints the independent terrain overlay without enabling contours or changing track measurements', async () => {
+        const fixture = canvasFixture();
+        const track = createSampleTrack();
+        const before = JSON.stringify(track);
+        const onTerrainOverlayStatus = vi.fn();
+        vi.mocked(drawFrameTerrainLayer).mockImplementation(async (context, _layout, _theme, options) => {
+            expect(fixture.contexts[0].strokeWidths).toHaveLength(0);
+            expect(fixture.contexts[0].text).toHaveLength(0);
+            context.strokeStyle = '#shade'; context.stroke();
+            options?.onStatus?.('ready');
+            return { status: 'ready', attribution: '© MapTiler' };
+        });
+        await renderFramePoster(track, { ...plainDesign, showTerrainOverlay: true, showContours: false, terrainShading: 4, terrainStyle: 'layered', contourDensity: 4 }, { onTerrainOverlayStatus });
+        expect(drawFrameTerrainLayer).toHaveBeenCalledWith(fixture.contexts[0], expect.objectContaining({
+            bounds: getFrameMapLayout(getFrameLayout(track, 'A4')).bounds,
+        }), 'midnight', expect.objectContaining({ terrainShading: 4, terrainStyle: 'layered', contourDensity: 4 }));
+        expect(drawFrameContours).not.toHaveBeenCalled();
+        expect(onTerrainOverlayStatus).toHaveBeenCalledWith('ready');
+        expect(fixture.contexts[0].strokeColors[0]).toBe('#shade');
+        expect(fixture.contexts[0].strokeColors.slice(1)).toContain(getFramePalette('midnight').route);
+        expect(fixture.contexts[0].text.some(item => item.text.includes('© MapTiler'))).toBe(true);
+        expect(JSON.stringify(track)).toBe(before);
+    });
+
+    it('keeps the independent overlay and contour controls separate and avoids duplicating their terrain credit', async () => {
+        canvasFixture();
+        const onAttribution = vi.fn();
+        vi.mocked(drawFrameContours).mockResolvedValue({ status: 'ready', intervalM: 10, attribution: '© MapTiler © OpenStreetMap contributors' });
+        await renderFramePoster(createSampleTrack(), { ...plainDesign, showTerrainOverlay: true, showContours: true }, { onAttribution });
+        expect(drawFrameTerrainLayer).toHaveBeenCalledOnce();
+        expect(drawFrameContours).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'midnight', 3, expect.objectContaining({ terrainShading: 0 }));
+        expect(onAttribution.mock.calls[0][0].match(/MapTiler/g)).toHaveLength(1);
+    });
+
+    it('leaves shading off when only contours are enabled in the editor', async () => {
+        canvasFixture();
+        await renderFramePoster(createSampleTrack(), { ...plainDesign, showTerrainOverlay: false, showContours: true });
+        expect(drawFrameTerrainLayer).not.toHaveBeenCalled();
+        expect(drawFrameContours).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'midnight', 3, expect.objectContaining({ terrainShading: 0 }));
+    });
+
+    it('blocks a download that would silently omit a requested unavailable terrain overlay', async () => {
+        canvasFixture();
+        vi.mocked(drawFrameTerrainLayer).mockImplementation(async (_context, _layout, _theme, options) => {
+            options?.onStatus?.('unavailable');
+            return { status: 'unavailable', attribution: '' };
+        });
+        await expect(downloadFramePoster(createSampleTrack(), { ...plainDesign, showTerrainOverlay: true })).rejects.toThrow('FRAME_TERRAIN_OVERLAY_UNAVAILABLE');
+    });
+
     it('leaves existing designs untouched and does not load terrain when contours are off', async () => {
         canvasFixture();
         const onContourStatus = vi.fn();
@@ -506,8 +675,11 @@ describe('frame poster geometry and geographic composition', () => {
         const map = fixture.contexts[1];
         expect(map.createRadialGradient).not.toHaveBeenCalled();
         expect(map.translate).not.toHaveBeenCalled();
-        expect(map.createLinearGradient.mock.calls).toEqual([[0, 0, 0, 76], [0, 198, 0, 297]]);
-        expect(map.fillRect.mock.calls).toEqual([[0, 0, 210, 76], [0, 198, 210, 99]]);
+        expect(map.createLinearGradient).not.toHaveBeenCalled();
+        expect(map.fillRect).not.toHaveBeenCalled();
+        expect(fixture.contexts[0].createLinearGradient.mock.calls.slice(0, 2)).toEqual([[0, 0, 0, 76], [0, 198, 0, 297]]);
+        expect(fixture.contexts[0].fillRect).toHaveBeenCalledWith(0, 0, 210, 76);
+        expect(fixture.contexts[0].fillRect).toHaveBeenCalledWith(0, 198, 210, 99);
 
         await renderFramePoster(track, design, { includeTypography: false, includeRoute: false });
         expect(fixture.contexts[3].createLinearGradient).not.toHaveBeenCalled();
@@ -516,7 +688,8 @@ describe('frame poster geometry and geographic composition', () => {
 
         await renderFramePoster(track, { ...design, posterRatio: '3:4' }, { includeRoute: false });
         const portrait = getPosterLayout(track, '3:4', 'classic', true);
-        expect(fixture.contexts[5].createLinearGradient.mock.calls).toEqual([
+        expect(fixture.contexts[5].createLinearGradient).not.toHaveBeenCalled();
+        expect(fixture.contexts[4].createLinearGradient.mock.calls.slice(0, 2)).toEqual([
             [0, 0, 0, portrait.poster!.fadeTopEnd],
             [0, portrait.poster!.fadeBottomStart, 0, portrait.height],
         ]);
@@ -545,7 +718,8 @@ describe('frame poster geometry and geographic composition', () => {
                 const reference = references.get(posterRatio);
                 let splitWash: CanvasContextFixture | undefined;
                 if (posterRatio === '3:4') {
-                    const stops = maskStopAlphas(map);
+                    expect(map.createLinearGradient).not.toHaveBeenCalled();
+                    const stops = maskStopAlphas(paper);
                     expect(stops).toHaveLength(6);
                     for (const [index, alpha] of [0.94, 0.88, 0, 0, 0.9, 0.98].entries()) expect(stops[index]).toBeCloseTo(alpha * strength, 10);
                     expect(paper.drawImageAlphas).toEqual([getFramePalette(design.theme).mapOpacity]);
@@ -569,8 +743,11 @@ describe('frame poster geometry and geographic composition', () => {
                     expect(paper.lineTo.mock.calls).toEqual(reference.paper.lineTo.mock.calls);
                     expect(paper.strokeWidths).toEqual(reference.paper.strokeWidths);
                     expect(paper.strokeColors).toEqual(reference.paper.strokeColors);
-                    expect(paper.linearStops.mock.calls).toEqual(reference.paper.linearStops.mock.calls);
+                    const chartStops = paper.linearStops.mock.calls.filter(([, color]) => !String(color).startsWith('rgba('));
+                    const referenceChartStops = reference.paper.linearStops.mock.calls.filter(([, color]) => !String(color).startsWith('rgba('));
+                    expect(chartStops).toEqual(referenceChartStops);
                     if (maskOpacity === 100) {
+                        expect(paper.linearStops.mock.calls).toEqual(reference.paper.linearStops.mock.calls);
                         expect(map.linearStops.mock.calls).toEqual(reference.map.linearStops.mock.calls);
                         expect(paper.drawImageAlphas).toEqual(reference.paper.drawImageAlphas);
                         expect(paper.fillRectAlphas).toEqual(reference.paper.fillRectAlphas);

@@ -1,20 +1,21 @@
 import { deflateSync } from 'node:zlib';
-import { describe, expect, it, vi } from 'vitest';
-import { decodeTerrariumPng, getFrameTerrainPlan, resolveFrameElevation, smoothFrameElevation } from './terrain';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { decodeFrameTerrainPng, decodeTerrariumPng, getFrameTerrainPlan, loadFrameTerrainTile, resolveFrameElevation, smoothFrameElevation } from './terrain';
 import { parseFrameTrack } from './track';
 
-function terrainPng(filters = false, height?: number): Uint8Array {
-    const width = 256, channels = 3;
-    const pixels = Array.from({ length: 256 }, (_, y) => Uint8Array.from({ length: width * channels }, (_, index) => {
+function terrainPng(filters = false, height?: number, options: { size?: number; mapbox?: boolean; alpha?: number } = {}): Uint8Array {
+    const width = options.size ?? 256, channels = options.alpha === undefined ? 3 : 4;
+    const pixels = Array.from({ length: width }, (_, y) => Uint8Array.from({ length: width * channels }, (_, index) => {
         const x = Math.floor(index / channels);
+        if (index % channels === 3) return options.alpha!;
         if (height !== undefined) {
-            const encoded = Math.round((height + 32768) * 256);
+            const encoded = options.mapbox ? Math.round((height + 10000) * 10) : Math.round((height + 32768) * 256);
             return index % channels === 0 ? Math.floor(encoded / 65536) : index % channels === 1 ? Math.floor(encoded / 256) % 256 : encoded % 256;
         }
         return index % channels === 0 ? 128 : index % channels === 1 ? (filters ? (x + y) % 256 : 20) : 128;
     }));
-    const encoded = new Uint8Array(256 * (width * channels + 1));
-    for (let y = 0; y < 256; y++) {
+    const encoded = new Uint8Array(width * (width * channels + 1));
+    for (let y = 0; y < width; y++) {
         const filter = filters ? y % 5 : 0, offset = y * (width * channels + 1);
         encoded[offset] = filter;
         for (let index = 0; index < pixels[y].length; index++) {
@@ -40,13 +41,15 @@ function terrainPng(filters = false, height?: number): Uint8Array {
         return output;
     };
     const header = new Uint8Array(13), view = new DataView(header.buffer);
-    view.setUint32(0, 256); view.setUint32(4, 256); header[8] = 8; header[9] = 2;
+    view.setUint32(0, width); view.setUint32(4, width); header[8] = 8; header[9] = channels === 4 ? 6 : 2;
     const parts = [Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(encoded)), chunk('IEND', new Uint8Array())];
     const output = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
     let offset = 0;
     for (const part of parts) { output.set(part, offset); offset += part.length; }
     return output;
 }
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 function trackAt(lat = 24.45, lon = 118.06, heights: Array<number | null> = [10, 20]) {
     return parseFrameTrack(`<gpx><trk><trkseg>${heights.map((height, index) => `<trkpt lat="${lat + index * 0.001}" lon="${lon + index * 0.001}">${height === null ? '' : `<ele>${height}</ele>`}</trkpt>`).join('')}</trkseg></trk></gpx>`, 'route.gpx');
@@ -67,12 +70,321 @@ describe('Terrarium data decoding', () => {
         }
     });
 
+    it('decodes original RGB bytes when modern browser decompression and cancellation helpers are absent', async () => {
+        vi.stubGlobal('DecompressionStream', undefined);
+        const decoded = await decodeTerrariumPng(terrainPng(true));
+        expect(decoded[129 * 256 + 37]).toBe(166.5);
+    });
+
+    it('rejects corrupt zlib data instead of treating damaged bytes as measured elevations', async () => {
+        const png = terrainPng();
+        // The final IDAT checksum byte precedes that chunk's CRC and the twelve-byte IEND.
+        png[png.length - 17] ^= 1;
+        await expect(decodeTerrariumPng(png)).rejects.toThrow('FRAME_TERRAIN_PNG');
+    });
+
     it('rejects truncated or unsupported data rather than inventing heights', async () => {
         await expect(decodeTerrariumPng(new Uint8Array(20))).rejects.toThrow('FRAME_TERRAIN_PNG');
         const png = terrainPng();
         await expect(decodeTerrariumPng(png.subarray(0, 60))).rejects.toThrow('FRAME_TERRAIN_PNG');
         png[24] = 16;
         await expect(decodeTerrariumPng(png)).rejects.toThrow('FRAME_TERRAIN_PNG');
+    });
+});
+
+describe('render-only Terrain RGB data', () => {
+    it.each([256, 512] as const)('decodes Mapbox RGB at %ipx while preserving negative and fractional metres', async (tileSize) => {
+        const heights = await decodeFrameTerrainPng(terrainPng(true, -123.4, { size: tileSize, mapbox: true }), {
+            encoding: 'mapbox-rgb', tileSize,
+        });
+        expect(heights).toHaveLength(tileSize * tileSize);
+        expect(heights[0]).toBeCloseTo(-123.4, 3);
+        expect(heights.at(-1)).toBeCloseTo(-123.4, 3);
+    });
+
+    it('treats transparent RGB samples as NoData and accepts a one-pixel buffered tile', async () => {
+        const missing = await decodeFrameTerrainPng(terrainPng(false, 100, { size: 512, mapbox: true, alpha: 0 }), {
+            encoding: 'mapbox-rgb', tileSize: 512,
+        });
+        expect(missing.every(Number.isNaN)).toBe(true);
+        const buffered = await decodeFrameTerrainPng(terrainPng(false, 12.3, { size: 514, mapbox: true }), {
+            encoding: 'mapbox-rgb', tileSize: 512,
+        });
+        expect(buffered).toHaveLength(512 * 512);
+        expect(buffered[0]).toBeCloseTo(12.3, 3);
+        await expect(decodeTerrariumPng(terrainPng(false, 12.3, { size: 512 }))).rejects.toThrow('FRAME_TERRAIN_PNG');
+    });
+
+    it('decodes native WebP RGB without scaling or colour conversion and releases temporary pixels', async () => {
+        const bytes = Uint8Array.from([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80]);
+        const image = { width: 512, height: 512, close: vi.fn() };
+        const data = new Uint8ClampedArray(512 * 512 * 4);
+        for (let offset = 0; offset < data.length; offset += 4) data.set([1, 142, 247, 255], offset);
+        data[3] = 0;
+        const paint = { imageSmoothingEnabled: true, drawImage: vi.fn(), getImageData: vi.fn(() => ({ data })) };
+        const canvas = { width: 0, height: 0, getContext: vi.fn(() => paint) };
+        const decode = vi.fn(async () => image);
+        vi.stubGlobal('createImageBitmap', decode);
+        vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
+        const fetcher = vi.fn(async () => new Response(bytes.slice().buffer));
+        const options = { fetcher, encoding: 'mapbox-rgb' as const, tileSize: 512 as const };
+        const result = await loadFrameTerrainTile('https://terrain.test/native.webp', options);
+        expect(result).toHaveLength(512 * 512);
+        expect(result[0]).toBeNaN();
+        expect(result[1]).toBeCloseTo(213.5, 3);
+        expect(decode).toHaveBeenCalledWith(expect.any(Blob), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        expect(paint.drawImage).toHaveBeenCalledWith(image, 0, 0);
+        expect(paint.getImageData).toHaveBeenCalledWith(0, 0, 512, 512);
+        expect(paint.imageSmoothingEnabled).toBe(false);
+        expect(image.close).toHaveBeenCalledOnce();
+        expect(canvas).toMatchObject({ width: 0, height: 0 });
+        data[3] = 255;
+        const recovered = await loadFrameTerrainTile('https://terrain.test/native.webp', options);
+        expect(recovered).not.toBe(result);
+        expect(await loadFrameTerrainTile('https://terrain.test/native.webp', options)).toBe(recovered);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+
+    it('separates caches by RGB encoding and expected tile size', async () => {
+        const png = terrainPng(false, 20.5);
+        const fetcher = vi.fn(async () => new Response(png.slice().buffer));
+        const url = 'https://terrain.test/encoding.png';
+        const original = await loadFrameTerrainTile(url, { fetcher });
+        const different = await loadFrameTerrainTile(url, { fetcher, encoding: 'mapbox-rgb' });
+        expect(original[0]).toBe(20.5);
+        expect(different[0]).not.toBe(20.5);
+        await expect(loadFrameTerrainTile(url, { fetcher, tileSize: 512 })).rejects.toThrow('FRAME_TERRAIN_PNG');
+        expect(fetcher).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([undefined, vi.fn(async () => { throw new Error('Unsupported decoder options'); })])('falls back to an object URL when bitmap decoding is unavailable (%s)', async (bitmap) => {
+        const bytes = new Uint8Array(22);
+        bytes.set([82, 73, 70, 70, 14, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 1, 0, 0, 0, 47, 0]);
+        const data = new Uint8ClampedArray(256 * 256 * 4);
+        for (let offset = 0; offset < data.length; offset += 4) data.set([1, 142, 247, 255], offset);
+        const paint = { imageSmoothingEnabled: true, drawImage: vi.fn(), getImageData: vi.fn(() => ({ data })) };
+        const canvas = { width: 0, height: 0, getContext: vi.fn(() => paint) };
+        const revoke = vi.fn(), create = vi.fn(() => 'blob:terrain-test');
+        const images: Array<{ src: string }> = [];
+        class TerrainImage {
+            naturalWidth = 256; naturalHeight = 256;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            private current = '';
+            constructor() { images.push(this); }
+            get src() { return this.current; }
+            set src(value: string) { this.current = value; if (value) queueMicrotask(() => this.onload?.()); }
+        }
+        vi.stubGlobal('createImageBitmap', bitmap);
+        vi.stubGlobal('Image', TerrainImage);
+        vi.stubGlobal('URL', { createObjectURL: create, revokeObjectURL: revoke });
+        vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
+        const heights = await loadFrameTerrainTile(`https://terrain.test/image-fallback-${bitmap ? 'rejected' : 'absent'}.webp`, {
+            encoding: 'mapbox-rgb', fetcher: async () => new Response(bytes.slice().buffer),
+        });
+        expect(heights[0]).toBeCloseTo(213.5, 3);
+        expect(paint.drawImage).toHaveBeenCalledWith(images[0], 0, 0);
+        expect(paint.imageSmoothingEnabled).toBe(false);
+        expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:terrain-test');
+        expect(images[0].src).toBe('');
+        expect(canvas).toMatchObject({ width: 0, height: 0 });
+    });
+
+    it('rejects profiled or lossy WebP when the raw bitmap path is unavailable', async () => {
+        vi.stubGlobal('createImageBitmap', undefined);
+        const bytes = new Uint8Array(22);
+        bytes.set([82, 73, 70, 70, 14, 0, 0, 0, 87, 69, 66, 80, 73, 67, 67, 80, 1, 0, 0, 0, 0, 0]);
+        const image = vi.fn(); vi.stubGlobal('Image', image);
+        await expect(loadFrameTerrainTile('https://terrain.test/profiled-fallback.webp', {
+            encoding: 'mapbox-rgb', fetcher: async () => new Response(bytes.slice().buffer),
+        })).rejects.toThrow('FRAME_TERRAIN_IMAGE');
+        expect(image).not.toHaveBeenCalled();
+    });
+});
+
+describe('shared terrain tile requests', () => {
+    it('shares an in-flight tile and lets one cancelled consumer leave without poisoning another', async () => {
+        const controller = new AbortController();
+        const png = terrainPng();
+        let finish!: (value: Response) => void;
+        const fetcher = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+        const url = 'https://terrain.test/shared-cancellation.png';
+        const cancelled = loadFrameTerrainTile(url, { signal: controller.signal, fetcher });
+        const rejection = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+        const retained = loadFrameTerrainTile(url, { fetcher });
+        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+        controller.abort(); await rejection;
+        expect((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].signal?.aborted).toBe(false);
+        finish(new Response(png.slice().buffer));
+        const heights = await retained;
+        expect(heights[0]).toBe(20.5);
+        expect(await loadFrameTerrainTile(url, { fetcher })).toBe(heights);
+        expect(fetcher).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a finite in-flight task reusable after every current consumer has cancelled', async () => {
+        const controller = new AbortController();
+        const png = terrainPng();
+        let finish!: (value: Response) => void;
+        const fetcher = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+        const url = 'https://terrain.test/reuse-without-consumers.png';
+        const old = loadFrameTerrainTile(url, { signal: controller.signal, fetcher });
+        const rejection = expect(old).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+        controller.abort(); await rejection;
+        const next = loadFrameTerrainTile(url, { fetcher });
+        finish(new Response(png.slice().buffer));
+        expect((await next)[0]).toBe(20.5);
+        expect(fetcher).toHaveBeenCalledOnce();
+    });
+
+    it('removes rejected decode tasks so a later valid response can recover', async () => {
+        const png = terrainPng();
+        const fetcher = vi.fn().mockResolvedValueOnce(new Response(new Uint8Array(12).buffer))
+            .mockImplementation(async () => new Response(png.slice().buffer));
+        const url = 'https://terrain.test/recover-after-decode.png';
+        await expect(loadFrameTerrainTile(url, { fetcher })).rejects.toThrow('FRAME_TERRAIN_PNG');
+        expect((await loadFrameTerrainTile(url, { fetcher }))[0]).toBe(20.5);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(fetcher.mock.calls[0][0]).toBe(url);
+        expect(fetcher.mock.calls[1]).toEqual([`${url}?retry=1`, expect.objectContaining({ cache: 'reload' })]);
+    });
+
+    it('does not retain NoData tiles so an explicit retry can receive restored measurements', async () => {
+        const absent = terrainPng(false, 100, { mapbox: true, alpha: 0 });
+        const valid = terrainPng(false, 12.3, { mapbox: true });
+        const fetcher = vi.fn().mockResolvedValueOnce(new Response(absent.slice().buffer))
+            .mockImplementation(async () => new Response(valid.slice().buffer));
+        const url = 'https://terrain.test/recover-nodata.png';
+        const options = { fetcher, encoding: 'mapbox-rgb' as const };
+        expect((await loadFrameTerrainTile(url, options)).every(Number.isNaN)).toBe(true);
+        const restored = await loadFrameTerrainTile(url, options);
+        expect(restored[0]).toBeCloseTo(12.3, 3);
+        expect(await loadFrameTerrainTile(url, options)).toBe(restored);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(fetcher.mock.calls[0][0]).toBe(url);
+        expect(fetcher.mock.calls[1]).toEqual([`${url}?retry=1`, expect.objectContaining({ cache: 'reload' })]);
+    });
+
+    it('refreshes only the damaged canonical tile while preserving existing source parameters', async () => {
+        const png = terrainPng(), healthyUrl = '/trace/tools/route-frame/terrain/terrarium/9/1/2';
+        const damagedUrl = '/trace/tools/route-frame/terrain/terrarium/9/2/2?fixture=a%20b&retry=0#terrain';
+        const fetcher = vi.fn().mockResolvedValueOnce(new Response(png.slice().buffer))
+            .mockResolvedValueOnce(new Response(new Uint8Array(12).buffer))
+            .mockImplementation(async () => new Response(png.slice().buffer));
+        const healthy = await loadFrameTerrainTile(healthyUrl, { fetcher });
+        await expect(loadFrameTerrainTile(damagedUrl, { fetcher })).rejects.toThrow('FRAME_TERRAIN_PNG');
+        expect(await loadFrameTerrainTile(healthyUrl, { fetcher })).toBe(healthy);
+        const restored = await loadFrameTerrainTile(damagedUrl, { fetcher });
+        expect(fetcher.mock.calls[2]).toEqual([
+            '/trace/tools/route-frame/terrain/terrarium/9/2/2?fixture=a%20b&retry=1#terrain',
+            expect.objectContaining({ cache: 'reload' }),
+        ]);
+        expect(await loadFrameTerrainTile(damagedUrl, { fetcher })).toBe(restored);
+        expect(fetcher).toHaveBeenCalledTimes(3);
+    });
+
+    it('replaces stale canonical browser bytes after a forced tile has left the decoded LRU', async () => {
+        const png = terrainPng(), url = '/trace/tools/route-frame/terrain/terrarium/10/301/6';
+        let canonicalBrowserCacheIsValid = false;
+        const fetcher = vi.fn(async (request: RequestInfo | URL, options?: RequestInit) => {
+            const forced = String(request).endsWith('?retry=1');
+            if (!forced && options?.cache === 'reload') canonicalBrowserCacheIsValid = true;
+            return new Response(forced || canonicalBrowserCacheIsValid ? png.slice().buffer : new Uint8Array(12).buffer);
+        });
+        await expect(loadFrameTerrainTile(url, { fetcher })).rejects.toThrow('FRAME_TERRAIN_PNG');
+        const forced = await loadFrameTerrainTile(url, { fetcher });
+        expect(canonicalBrowserCacheIsValid).toBe(false);
+        expect(await loadFrameTerrainTile(url, { fetcher })).toBe(forced);
+        const healthyFetcher = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) => new Response(png.slice().buffer));
+        const evict = async (start: number) => {
+            for (let index = start; index < start + 128; index++) await loadFrameTerrainTile(`/trace/tools/route-frame/terrain/terrarium/11/${index}/6`, { fetcher: healthyFetcher });
+        };
+        await evict(0);
+        const canonical = await loadFrameTerrainTile(url, { fetcher });
+        expect(canonical[0]).toBe(20.5);
+        expect(canonicalBrowserCacheIsValid).toBe(true);
+        expect(fetcher.mock.calls[2]).toEqual([url, expect.objectContaining({ cache: 'reload' })]);
+        await evict(128);
+        expect((await loadFrameTerrainTile(url, { fetcher }))[0]).toBe(20.5);
+        expect(fetcher.mock.calls[3][0]).toBe(url);
+        expect(fetcher.mock.calls[3][1]).not.toHaveProperty('cache');
+        expect(fetcher).toHaveBeenCalledTimes(4);
+        expect(healthyFetcher.mock.calls.every(call => !(call[1] as RequestInit | undefined)?.cache)).toBe(true);
+    });
+
+    it('does not mark cancellations as broken bytes requiring a forced refresh', async () => {
+        const png = terrainPng(), url = '/trace/tools/route-frame/terrain/terrarium/9/3/2';
+        const fetcher = vi.fn().mockRejectedValueOnce({ name: 'AbortError' })
+            .mockImplementation(async () => new Response(png.slice().buffer));
+        await expect(loadFrameTerrainTile(url, { fetcher })).rejects.toMatchObject({ name: 'AbortError' });
+        expect((await loadFrameTerrainTile(url, { fetcher }))[0]).toBe(20.5);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(fetcher.mock.calls[1][0]).toBe(url);
+        expect(fetcher.mock.calls[1][1]).not.toHaveProperty('cache');
+    });
+
+    it('keeps a failed forced refresh within the existing two-attempt boundary', async () => {
+        vi.useFakeTimers();
+        const url = '/trace/tools/route-frame/terrain/terrarium/9/4/2';
+        const fetcher = vi.fn().mockResolvedValueOnce(new Response(new Uint8Array(12).buffer))
+            .mockImplementation(async () => new Response(null, { status: 503 }));
+        await expect(loadFrameTerrainTile(url, { fetcher })).rejects.toThrow('FRAME_TERRAIN_PNG');
+        const forced = loadFrameTerrainTile(url, { fetcher });
+        const rejection = expect(forced).rejects.toMatchObject({ message: 'FRAME_TERRAIN_HTTP', status: 503 });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await rejection;
+        expect(fetcher).toHaveBeenCalledTimes(3);
+        for (const call of fetcher.mock.calls.slice(1)) expect(call).toEqual([`${url}?retry=1`, expect.objectContaining({ cache: 'reload' })]);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('bounds remembered failed URLs and retains the most recent refresh candidates', async () => {
+        const fetcher = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) => new Response(new Uint8Array(12).buffer));
+        const tileUrl = (index: number) => `/trace/tools/route-frame/terrain/terrarium/10/${index}/5`;
+        for (let index = 0; index < 300; index++) await expect(loadFrameTerrainTile(tileUrl(index), { fetcher })).rejects.toThrow('FRAME_TERRAIN_PNG');
+        const png = terrainPng();
+        fetcher.mockImplementation(async () => new Response(png.slice().buffer));
+        await loadFrameTerrainTile(tileUrl(0), { fetcher });
+        await loadFrameTerrainTile(tileUrl(299), { fetcher });
+        expect(fetcher.mock.calls.at(-2)?.[0]).toBe(tileUrl(0));
+        expect(fetcher.mock.calls.at(-2)?.[1]).not.toHaveProperty('cache');
+        expect(fetcher.mock.calls.at(-1)).toEqual([`${tileUrl(299)}?retry=1`, expect.objectContaining({ cache: 'reload' })]);
+    });
+
+    it('bounds the cache by bytes and refreshes recently used small tiles', async () => {
+        const png = terrainPng();
+        const fetcher = vi.fn(async () => new Response(png.slice().buffer));
+        const tile = (index: number) => loadFrameTerrainTile(`https://terrain.test/byte-lru/${index}.png`, { fetcher });
+        const first = await tile(0);
+        for (let index = 1; index < 128; index++) await tile(index);
+        // 128 small Float32 tiles occupy the same 32 MiB as 32 large tiles.
+        expect(await tile(0)).toBe(first);
+        await tile(128);
+        expect(await tile(0)).toBe(first);
+        await tile(1);
+        expect(fetcher).toHaveBeenCalledTimes(130);
+    });
+
+    it('bounds a stalled bitmap decode and closes a late bitmap without caching stale data', async () => {
+        vi.useFakeTimers();
+        const bytes = Uint8Array.from([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80]);
+        let decoded!: (value: ImageBitmap) => void;
+        vi.stubGlobal('createImageBitmap', vi.fn(() => new Promise<ImageBitmap>(resolve => { decoded = resolve; })));
+        const fetcher = vi.fn(async () => new Response(bytes.slice().buffer));
+        const url = 'https://terrain.test/late-bitmap.webp';
+        const task = loadFrameTerrainTile(url, { fetcher, encoding: 'mapbox-rgb' });
+        const rejection = expect(task).rejects.toMatchObject({ name: 'TimeoutError' });
+        await vi.advanceTimersByTimeAsync(45_000);
+        await rejection;
+        const bitmap = { width: 256, height: 256, close: vi.fn() };
+        decoded(bitmap as unknown as ImageBitmap);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bitmap.close).toHaveBeenCalledOnce();
+        const png = terrainPng(false, 12.3, { mapbox: true });
+        const recovery = vi.fn(async () => new Response(png.slice().buffer));
+        expect((await loadFrameTerrainTile(url, { fetcher: recovery, encoding: 'mapbox-rgb' }))[0]).toBeCloseTo(12.3, 3);
+        expect(recovery).toHaveBeenCalledOnce();
     });
 });
 
@@ -105,6 +417,7 @@ describe('terrain coverage and derived elevations', () => {
         const plan = getFrameTerrainPlan(route);
         expect(plan.zoom).toBe(15);
         expect(plan.tiles.length).toBeLessThanOrEqual(4);
+        expect(plan.tiles.every(tile => /^\/tools\/route-frame\/terrain\/terrarium\/\d+\/\d+\/\d+$/.test(tile.url))).toBe(true);
         expect(plan.unwrap(-179.999) - plan.unwrap(179.999)).toBeCloseTo(0.002);
         route.segments[0][0] = { lat: -70, lon: -120, elevation: 10, time: null };
         route.segments[0][1] = { lat: 70, lon: 100, elevation: 20, time: null };
@@ -167,6 +480,18 @@ describe('terrain coverage and derived elevations', () => {
         expect(result.segments).toBe(result.measurementSegments);
         expect(result.segments.flat().every(point => Number.isFinite(point.elevation))).toBe(true);
         expect(fetcher.mock.calls.length).toBeGreaterThan(0);
+    });
+
+    it('resolves absent elevations without depending on modern AbortSignal static helpers', async () => {
+        vi.stubGlobal('AbortSignal', Object.assign(class {}, { any: undefined, timeout: undefined }));
+        vi.stubGlobal('DecompressionStream', undefined);
+        const png = terrainPng();
+        const fetcher = vi.fn(async () => new Response(png.slice().buffer));
+        const result = await resolveFrameElevation(trackAt(33.61, 107.83, [null, null]), { fetcher });
+        expect(result.elevationSource).toBe('terrain');
+        expect(result.minElevation).toBe(20.5);
+        expect(fetcher).toHaveBeenCalled();
+        expect(fetcher.mock.calls.every(call => String((call as unknown as [string])[0]).startsWith('/tools/route-frame/terrain/terrarium/'))).toBe(true);
     });
 
     it('fills only missing source elevations and reports the mixed source without changing recorded points', async () => {

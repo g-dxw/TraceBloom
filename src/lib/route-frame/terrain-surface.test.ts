@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FrameContourGrid } from './contours';
+import { FRAME_GLASS_BACK_Z_MM, FRAME_PAPER_Z_MM, FRAME_ROUTE_Z_MM, FRAME_TERRAIN_CLEARANCE_MM, getFrameTerrainMaxRiseMm } from './frame-depth';
 import { createReliefGeometries } from './geometry';
 import { createFrameTerrainSurface, FRAME_TERRAIN_SURFACE_BASE_Z_MM, FRAME_TERRAIN_SURFACE_MAX_HEIGHT, FRAME_TERRAIN_SURFACE_MAX_RISE_MM, FRAME_TERRAIN_SURFACE_MAX_WIDTH } from './terrain-surface';
 import type { FrameLayout, FrameTrack } from './types';
@@ -179,8 +180,46 @@ describe('real DEM frame surface', () => {
         expect(createFrameTerrainSurface(grid(x => x / 16 * 500), layout).maxHeightMm).toBeGreaterThan(lowHill.maxHeightMm * 10);
     });
 
-    it('keeps the uploaded terrain and maximum-thickness terrain-following route clear of the inner glass', () => {
-        const surface = createFrameTerrainSurface(grid(x => Math.min(x * 200, 1600)), layout, 5);
+    it('scales the complete mountain to the available cavity without clipping peaks or exaggerating low ground', () => {
+        const source = grid(x => x * 100), before = source.values.slice();
+        const budget = getFrameTerrainMaxRiseMm(1);
+        const full = createFrameTerrainSurface(source, layout, 5, { maxRiseMm: budget });
+        const shorter = createFrameTerrainSurface(source, layout, 5, { maxRiseMm: 9 });
+        expect(full.maxHeightMm).toBeCloseTo(18.2, 5);
+        expect(shorter.maxHeightMm).toBeCloseTo(9, 5);
+        expect(full.rangeM).toBe(1600);
+        for (const fraction of [0, 0.25, 0.5, 0.75, 1]) {
+            expect(full.heightAt(layout.width * fraction, layout.height / 2)).toBeCloseTo(budget * fraction, 5);
+            expect(shorter.heightAt(layout.width * fraction, layout.height / 2)).toBeCloseTo(9 * fraction, 5);
+        }
+        const coast = grid(x => x / 16 * 2);
+        const coastWithBudget = createFrameTerrainSurface(coast, layout, 5, { maxRiseMm: budget });
+        const coastWithDefault = createFrameTerrainSurface(coast, layout, 5);
+        expect(coastWithBudget.maxHeightMm).toBe(coastWithDefault.maxHeightMm);
+        expect(source.values).toEqual(before);
+        for (const surface of [full, shorter, coastWithBudget, coastWithDefault]) { surface.geometry.dispose(); surface.baseGeometry.dispose(); }
+    });
+
+    it('bounds explicit height budgets and safely defaults malformed budgets', () => {
+        const source = grid(x => x * 100);
+        for (const maxRiseMm of [NaN, Infinity, -1]) {
+            const surface = createFrameTerrainSurface(source, layout, 5, { maxRiseMm });
+            expect(surface.maxHeightMm).toBeCloseTo(FRAME_TERRAIN_SURFACE_MAX_RISE_MM, 5);
+            surface.geometry.dispose(); surface.baseGeometry.dispose();
+        }
+        for (const [requested, expected] of [[0, 0], [100, getFrameTerrainMaxRiseMm(0.5)]]) {
+            const surface = createFrameTerrainSurface(source, layout, 5, { maxRiseMm: requested });
+            expect(surface.maxHeightMm).toBeCloseTo(expected, 5);
+            surface.geometry.dispose(); surface.baseGeometry.dispose();
+        }
+        expect(getFrameTerrainMaxRiseMm(NaN)).toBe(getFrameTerrainMaxRiseMm(1));
+        expect(getFrameTerrainMaxRiseMm(-1)).toBe(getFrameTerrainMaxRiseMm(0.5));
+        expect(getFrameTerrainMaxRiseMm(10)).toBe(getFrameTerrainMaxRiseMm(2));
+    });
+
+    it.each([0.5, 1, 1.6, 2])('fills the usable cavity while keeping relief %s and measured terrain below the inner glass', relief => {
+        const maxRiseMm = getFrameTerrainMaxRiseMm(relief);
+        const surface = createFrameTerrainSurface(grid(x => Math.min(x * 200, 1600)), layout, 5, { maxRiseMm });
         const routeLayout: FrameLayout = {
             ...layout,
             project: point => ({ x: point.lon * layout.width, y: (1 - point.lat) * layout.height }),
@@ -191,14 +230,15 @@ describe('real DEM frame surface', () => {
             segments: [[{ lat: 0.5, lon: 0.2, elevation: null, time: null }, { lat: 0.5, lon: 0.8, elevation: null, time: null }]],
         };
         const geometries = createReliefGeometries(track, routeLayout, {
-            routeWidth: 3, relief: 2,
+            routeWidth: 3, relief,
             surfaceHeightAt: surface.heightAt, surfaceTriangulation: surface.triangulation,
         });
         expect(geometries.length).toBeGreaterThan(0);
+        expect(surface.maxHeightMm).toBeCloseTo(maxRiseMm, 5);
         const terrain = surface.geometry.getAttribute('position');
         for (let index = 0; index < terrain.count; index++) {
-            expect(terrain.getZ(index)).toBeLessThanOrEqual(17);
-            expect(terrain.getZ(index) + 2.3).toBeLessThan(22);
+            expect(terrain.getZ(index)).toBeLessThanOrEqual(maxRiseMm + 1e-6);
+            expect(terrain.getZ(index) + FRAME_PAPER_Z_MM).toBeLessThan(FRAME_GLASS_BACK_Z_MM);
         }
         let highestRouteSceneZ = -Infinity;
         for (const geometry of geometries) {
@@ -206,14 +246,14 @@ describe('real DEM frame surface', () => {
             for (let index = 0; index < route.count; index++) {
                 const height = route.getZ(index);
                 const measuredHeight = surface.heightAt(route.getX(index) + layout.width / 2, layout.height / 2 - route.getY(index));
-                expect(Math.min(Math.abs(height - measuredHeight), Math.abs(height - measuredHeight - 2.4))).toBeLessThan(1e-5);
-                expect(height + 2.38).toBeLessThan(22);
-                highestRouteSceneZ = Math.max(highestRouteSceneZ, height + 2.38);
+                expect(Math.min(Math.abs(height - measuredHeight), Math.abs(height - measuredHeight - 1.2 * relief))).toBeLessThan(1e-5);
+                expect(height + FRAME_ROUTE_Z_MM).toBeLessThan(FRAME_GLASS_BACK_Z_MM);
+                highestRouteSceneZ = Math.max(highestRouteSceneZ, height + FRAME_ROUTE_Z_MM);
             }
             geometry.dispose();
         }
-        expect(highestRouteSceneZ).toBeCloseTo(21.78, 5);
-        expect(22 - highestRouteSceneZ).toBeGreaterThanOrEqual(0.22 - 1e-6);
+        expect(highestRouteSceneZ).toBeCloseTo(FRAME_GLASS_BACK_Z_MM - FRAME_TERRAIN_CLEARANCE_MM, 5);
+        expect(FRAME_GLASS_BACK_Z_MM - highestRouteSceneZ).toBeGreaterThanOrEqual(FRAME_TERRAIN_CLEARANCE_MM - 3e-6);
         expect(highestRouteSceneZ).toBeLessThan(24.08);
         surface.geometry.dispose(); surface.baseGeometry.dispose();
     });

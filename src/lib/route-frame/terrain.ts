@@ -1,20 +1,59 @@
+import { base } from '$app/paths';
+import { unzlibSync } from 'fflate';
 import { frameDistanceMeters } from './track';
 import { computeFrameTrackStatistics } from './metrics';
+import { fetchFrameTerrainResource, withFrameTerrainTimeout } from './terrain-request';
 import type { FramePoint, FrameTrack } from './types';
 
 const TILE_SIZE = 256;
 const MAX_TILES = 30;
 const terrainCache = new Map<string, Float32Array>();
-const MAX_CACHE = 32;
+const terrainInflight = new Map<string, Promise<Float32Array>>();
+const terrainRefreshState = new Map<string, 'failed' | 'reload-canonical'>();
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_FAILED_TILES = 256;
+const TILE_TIMEOUT_MS = 45_000;
+let terrainCacheBytes = 0;
 export const FRAME_TERRAIN_ATTRIBUTION = 'Terrain Tiles (Mapzen, AWS Open Data)';
 const knownElevation = (height: number | null): height is number => height !== null && Number.isFinite(height);
+
+export type FrameTerrainEncoding = 'terrarium' | 'mapbox-rgb' | 'tianditu-int16';
+export interface FrameTerrainTileFormat {
+    encoding?: FrameTerrainEncoding;
+    tileSize?: 150 | 256 | 512;
+}
+
+/** The server validates/decompresses Tianditu's 150×150 signed metre samples. */
+export function decodeFrameTerrainInt16(bytes: Uint8Array): Float32Array {
+    if (bytes.byteLength !== 150 * 150 * 2) throw new Error('FRAME_TERRAIN_DECODE');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const heights = new Float32Array(150 * 150);
+    for (let index = 0; index < heights.length; index++) {
+        const value = view.getInt16(index * 2, true);
+        if (value < -12_000 || value > 10_000) throw new Error('FRAME_TERRAIN_NODATA');
+        heights[index] = value;
+    }
+    return heights;
+}
 
 function aborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 }
 
+const rgbHeight = (red: number, green: number, blue: number, encoding: FrameTerrainEncoding) => encoding === 'mapbox-rgb'
+    ? -10_000 + (red * 65536 + green * 256 + blue) * 0.1
+    : red * 256 + green + blue / 256 - 32768;
+
+function imageBorder(width: number, height: number, tileSize: number, encoding: FrameTerrainEncoding): number {
+    if (width === tileSize && height === tileSize) return 0;
+    if (encoding === 'mapbox-rgb' && width === tileSize + 2 && height === tileSize + 2) return 1;
+    throw new Error('FRAME_TERRAIN_IMAGE');
+}
+
 /** Decode data PNG bytes directly: image colour correction must never alter elevation RGB. */
-export async function decodeTerrariumPng(bytes: Uint8Array): Promise<Float32Array> {
+export async function decodeFrameTerrainPng(bytes: Uint8Array, options: FrameTerrainTileFormat = {}): Promise<Float32Array> {
+    const { encoding = 'terrarium', tileSize = TILE_SIZE } = options;
+    if (!['terrarium', 'mapbox-rgb'].includes(encoding) || ![256, 512].includes(tileSize)) throw new Error('FRAME_TERRAIN_PNG');
     const signature = [137, 80, 78, 71, 13, 10, 26, 10];
     if (!signature.every((value, index) => bytes[index] === value) || bytes.length > 2_000_000) throw new Error('FRAME_TERRAIN_PNG');
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -34,24 +73,26 @@ export async function decodeTerrariumPng(bytes: Uint8Array): Promise<Float32Arra
         } else if (kind === 'IEND') break;
         offset += length + 12;
     }
-    if (!channels || width !== TILE_SIZE || height !== TILE_SIZE || !total) throw new Error('FRAME_TERRAIN_PNG');
+    if (!channels || !total) throw new Error('FRAME_TERRAIN_PNG');
+    let border: number;
+    try { border = imageBorder(width, height, tileSize, encoding); }
+    catch { throw new Error('FRAME_TERRAIN_PNG'); }
     const compressed = new Uint8Array(total);
     let cursor = 0;
     for (const chunk of chunks) { compressed.set(chunk, cursor); cursor += chunk.length; }
     const expected = height * (width * channels + 1);
-    const decoded = new Uint8Array(expected);
-    const reader = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-    cursor = 0;
+    let decoded: Uint8Array;
     try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (cursor + value.length > expected) throw new Error('FRAME_TERRAIN_PNG');
-            decoded.set(value, cursor); cursor += value.length;
-        }
-        if (cursor !== expected) throw new Error('FRAME_TERRAIN_PNG');
-    } finally { await reader.cancel(); }
-    const elevations = new Float32Array(width * height);
+        // The extra byte detects overflow: fflate deliberately truncates a supplied output buffer.
+        decoded = unzlibSync(compressed, { out: new Uint8Array(expected + 1) });
+        if (decoded.length !== expected) throw new Error('FRAME_TERRAIN_PNG');
+        // Unlike DecompressionStream, fflate does not validate the zlib checksum.
+        let a = 1, b = 0;
+        for (let index = 0; index < decoded.length; index++) { a = (a + decoded[index]) % 65521; b = (b + a) % 65521; }
+        const checksum = new DataView(compressed.buffer, compressed.byteOffset, compressed.byteLength).getUint32(compressed.length - 4);
+        if (((b << 16 | a) >>> 0) !== checksum) throw new Error('FRAME_TERRAIN_PNG');
+    } catch { throw new Error('FRAME_TERRAIN_PNG'); }
+    const elevations = new Float32Array(tileSize * tileSize);
     const stride = width * channels;
     let previous = new Uint8Array(stride), row = new Uint8Array(stride);
     for (let y = 0; y < height; y++) {
@@ -71,25 +112,192 @@ export async function decodeTerrariumPng(bytes: Uint8Array): Promise<Float32Arra
             }
             row[x] = (decoded[offset + 1 + x] + predictor) & 255;
         }
-        for (let x = 0; x < width; x++) elevations[y * width + x] = row[x * channels] * 256 + row[x * channels + 1] + row[x * channels + 2] / 256 - 32768;
+        if (y >= border && y < border + tileSize) for (let x = 0; x < tileSize; x++) {
+            const offset = (x + border) * channels;
+            elevations[(y - border) * tileSize + x] = encoding === 'mapbox-rgb' && channels === 4 && row[offset + 3] === 0
+                ? NaN : rgbHeight(row[offset], row[offset + 1], row[offset + 2], encoding);
+        }
         [row, previous] = [previous, row];
     }
     return elevations;
 }
 
-/** Shared raw DEM cache; callers own cancellation and request timeouts. */
-export async function loadFrameTerrainTile(url: string, options: { signal?: AbortSignal; fetcher?: typeof fetch } = {}): Promise<Float32Array> {
-    aborted(options.signal);
-    let heights = terrainCache.get(url);
-    if (!heights) {
-        const response = await (options.fetcher ?? fetch)(url, { signal: options.signal });
-        if (!response.ok) throw new Error('FRAME_TERRAIN_HTTP');
-        heights = await decodeTerrariumPng(new Uint8Array(await response.arrayBuffer()));
-        aborted(options.signal);
-        terrainCache.set(url, heights);
-        while (terrainCache.size > MAX_CACHE) terrainCache.delete(terrainCache.keys().next().value!);
+/** Preserve the original 256px Terrarium contract used by track statistics. */
+export function decodeTerrariumPng(bytes: Uint8Array): Promise<Float32Array> {
+    return decodeFrameTerrainPng(bytes);
+}
+
+function canvasTerrainPixels(image: CanvasImageSource, width: number, height: number, tileSize: 256 | 512): Float32Array {
+    let canvas: HTMLCanvasElement | undefined;
+    try {
+        const border = imageBorder(width, height, tileSize, 'mapbox-rgb');
+        canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        let context: CanvasRenderingContext2D | null;
+        try { context = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' }); }
+        catch { context = canvas.getContext('2d'); }
+        if (!context) throw new Error('FRAME_TERRAIN_IMAGE');
+        context.imageSmoothingEnabled = false;
+        context.drawImage(image, 0, 0);
+        const { data } = context.getImageData(border, border, tileSize, tileSize);
+        const elevations = new Float32Array(tileSize * tileSize);
+        for (let index = 0; index < elevations.length; index++) {
+            const offset = index * 4;
+            // Canvas may round premultiplied RGB at fractional alpha; data samples must be opaque or absent.
+            if (data[offset + 3] !== 0 && data[offset + 3] !== 255) throw new Error('FRAME_TERRAIN_IMAGE');
+            elevations[index] = data[offset + 3] === 0 ? NaN : rgbHeight(data[offset], data[offset + 1], data[offset + 2], 'mapbox-rgb');
+        }
+        return elevations;
+    } finally {
+        if (canvas) { canvas.width = 0; canvas.height = 0; }
     }
-    return heights;
+}
+
+/** Image has no colour-conversion opt-out; accept only profile-free lossless data for this fallback. */
+function losslessWebpWithoutProfile(bytes: Uint8Array): boolean {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.length < 20 || view.getUint32(4, true) + 8 !== bytes.length) return false;
+    let lossless = false;
+    for (let offset = 12; offset + 8 <= bytes.length;) {
+        const kind = String.fromCharCode(...bytes.subarray(offset, offset + 4));
+        const size = view.getUint32(offset + 4, true), end = offset + 8 + size;
+        if (end > bytes.length || ['ICCP', 'EXIF', 'ANIM', 'ANMF', 'VP8 '].includes(kind)) return false;
+        if (kind === 'VP8L') lossless = true;
+        offset = end + (size % 2);
+        if (offset === bytes.length) return lossless;
+    }
+    return false;
+}
+
+async function imageTerrainWebp(bytes: Uint8Array, tileSize: 256 | 512, signal?: AbortSignal): Promise<Float32Array> {
+    if (!losslessWebpWithoutProfile(bytes) || typeof Image === 'undefined'
+        || typeof URL.createObjectURL !== 'function') throw new Error('FRAME_TERRAIN_IMAGE');
+    aborted(signal);
+    const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: 'image/webp' }));
+    const image = new Image();
+    try {
+        await new Promise<void>((resolve, reject) => {
+            const cleanup = () => { image.onload = null; image.onerror = null; signal?.removeEventListener('abort', cancel); };
+            const cancel = () => { cleanup(); image.src = ''; reject(new DOMException('Aborted', 'AbortError')); };
+            image.onload = () => { cleanup(); resolve(); };
+            image.onerror = () => { cleanup(); reject(new Error('FRAME_TERRAIN_IMAGE')); };
+            signal?.addEventListener('abort', cancel, { once: true });
+            image.src = url;
+            if (signal?.aborted) cancel();
+        });
+        aborted(signal);
+        return canvasTerrainPixels(image, image.naturalWidth, image.naturalHeight, tileSize);
+    } finally { image.src = ''; URL.revokeObjectURL(url); }
+}
+
+/** Read native data pixels; an unavailable bitmap API may fall back to a bounded object URL. */
+async function decodeTerrainWebp(bytes: Uint8Array, tileSize: 256 | 512, signal?: AbortSignal): Promise<Float32Array> {
+    if (bytes.length > 2_000_000 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'RIFF'
+        || String.fromCharCode(...bytes.subarray(8, 12)) !== 'WEBP') throw new Error('FRAME_TERRAIN_IMAGE');
+    aborted(signal);
+    if (typeof createImageBitmap === 'function') {
+        let bitmap: ImageBitmap | undefined;
+        try {
+            bitmap = await createImageBitmap(new Blob([bytes.slice().buffer], { type: 'image/webp' }), {
+                premultiplyAlpha: 'none', colorSpaceConversion: 'none',
+            });
+            aborted(signal);
+            return canvasTerrainPixels(bitmap, bitmap.width, bitmap.height, tileSize);
+        } catch { aborted(signal); }
+        finally { bitmap?.close(); }
+    }
+    return imageTerrainWebp(bytes, tileSize, signal);
+}
+
+function rememberTerrainTile(key: string, heights: Float32Array): void {
+    const previous = terrainCache.get(key);
+    if (previous) terrainCacheBytes -= previous.byteLength;
+    terrainCache.delete(key);
+    terrainCache.set(key, heights); terrainCacheBytes += heights.byteLength;
+    while (terrainCacheBytes > MAX_CACHE_BYTES) {
+        const oldest = terrainCache.keys().next().value!;
+        terrainCacheBytes -= terrainCache.get(oldest)!.byteLength;
+        terrainCache.delete(oldest);
+    }
+}
+
+function markTerrainTileForRefresh(url: string, state: 'failed' | 'reload-canonical' = 'failed'): void {
+    terrainRefreshState.delete(url); terrainRefreshState.set(url, state);
+    while (terrainRefreshState.size > MAX_FAILED_TILES) terrainRefreshState.delete(terrainRefreshState.keys().next().value!);
+}
+
+/** Preserve source parameters and fragments while replacing only the fixed same-origin retry flag. */
+function refreshedTerrainTileUrl(url: string): string {
+    const fragment = url.indexOf('#'), resource = fragment < 0 ? url : url.slice(0, fragment);
+    const hash = fragment < 0 ? '' : url.slice(fragment);
+    const query = resource.indexOf('?'), path = query < 0 ? resource : resource.slice(0, query);
+    const parameters = query < 0 ? [] : resource.slice(query + 1).split('&').filter(parameter => parameter && !/^retry(?:=|$)/.test(parameter));
+    parameters.push('retry=1');
+    return `${path}?${parameters.join('&')}${hash}`;
+}
+
+/** Cancelling one consumer never aborts another consumer of the same finite shared task. */
+function waitForTerrainTile(task: Promise<Float32Array>, signal?: AbortSignal): Promise<Float32Array> {
+    aborted(signal);
+    if (!signal) return task;
+    return new Promise((resolve, reject) => {
+        const cancel = () => { signal.removeEventListener('abort', cancel); reject(new DOMException('Aborted', 'AbortError')); };
+        signal.addEventListener('abort', cancel, { once: true });
+        task.then(value => { signal.removeEventListener('abort', cancel); resolve(value); }, error => {
+            signal.removeEventListener('abort', cancel); reject(error);
+        });
+    });
+}
+
+/** LRU raw DEM cache with finite shared requests, independent of an individual preview's lifetime. */
+export async function loadFrameTerrainTile(url: string, options: FrameTerrainTileFormat & { signal?: AbortSignal; fetcher?: typeof fetch } = {}): Promise<Float32Array> {
+    aborted(options.signal);
+    const { encoding = 'terrarium', tileSize = TILE_SIZE } = options;
+    const key = `${encoding}/${tileSize}:${url}`;
+    const heights = terrainCache.get(key);
+    if (heights) {
+        terrainCache.delete(key); terrainCache.set(key, heights);
+        return heights;
+    }
+    let task = terrainInflight.get(key);
+    if (!task) {
+        const recovery = terrainRefreshState.get(url), refresh = recovery === 'failed';
+        task = withFrameTerrainTimeout(async signal => {
+            const response = await fetchFrameTerrainResource(refresh ? refreshedTerrainTileUrl(url) : url, {
+                signal, fetcher: options.fetcher, ...(recovery ? { cache: 'reload' as const } : {}),
+            });
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            aborted(signal);
+            let decoded: Float32Array;
+            if (encoding === 'tianditu-int16') {
+                if (tileSize !== 150) throw new Error('FRAME_TERRAIN_DECODE');
+                decoded = decodeFrameTerrainInt16(bytes);
+            } else {
+                if (tileSize === 150) throw new Error('FRAME_TERRAIN_IMAGE');
+                decoded = bytes[0] === 137 || encoding === 'terrarium'
+                    ? await decodeFrameTerrainPng(bytes, { encoding, tileSize })
+                    : await decodeTerrainWebp(bytes, tileSize, signal);
+            }
+            aborted(signal);
+            return decoded;
+        }, { timeoutMs: TILE_TIMEOUT_MS }).then(decoded => {
+            // Let the caller reject incomplete coverage, but do not make a transient NoData response sticky.
+            if (decoded.every(height => Number.isFinite(height) && height >= -12_000 && height <= 10_000)) {
+                rememberTerrainTile(key, decoded);
+                // The forced URL is no-store: a later miss must also replace any old canonical browser response.
+                if (refresh) markTerrainTileForRefresh(url, 'reload-canonical');
+                else terrainRefreshState.delete(url);
+            } else markTerrainTileForRefresh(url);
+            return decoded;
+        }, error => {
+            if (!(error !== null && typeof error === 'object' && 'name' in error && error.name === 'AbortError')) markTerrainTileForRefresh(url);
+            throw error;
+        });
+        terrainInflight.set(key, task);
+        // Keep cleanup handled even when every waiting preview has been cancelled.
+        void task.then(() => terrainInflight.delete(key), () => terrainInflight.delete(key));
+    }
+    return waitForTerrainTile(task, options.signal);
 }
 
 const worldX = (longitude: number, zoom: number) => (longitude + 180) / 360 * 2 ** zoom * TILE_SIZE;
@@ -124,7 +332,7 @@ export function getFrameTerrainPlan(track: FrameTrack) {
     const tiles = [];
     for (let x = bounds.left; x <= bounds.right; x++) for (let y = bounds.top; y <= bounds.bottom; y++) {
         const wrappedX = ((x % 2 ** zoom) + 2 ** zoom) % 2 ** zoom;
-        tiles.push({ x, y, wrappedX, url: `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${zoom}/${wrappedX}/${y}.png` });
+        tiles.push({ x, y, wrappedX, url: `${base}/tools/route-frame/terrain/terrarium/${zoom}/${wrappedX}/${y}` });
     }
     return { zoom, tiles, unwrap };
 }
@@ -199,22 +407,21 @@ export async function resolveFrameElevation(track: FrameTrack, options: { signal
         elevationSource: hasFileElevation ? existingSource : 'none' as const };
     // A valid recorded elevation profile needs no network or replacement by a lower-resolution DEM.
     if (!hasMissingElevation) return original;
+    const plan = getFrameTerrainPlan({ ...track,
+        segments: measurements.map((segment) => segment.filter((point) => !knownElevation(point.elevation))).filter((segment) => segment.length) });
     const controller = new AbortController();
-    const cancel = () => controller.abort(signal?.reason);
+    const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
-    // Large routes may need five sequential batches of public tiles.
-    const timeout = setTimeout(() => controller.abort(), 60_000);
+    // Thirty tiles require five waves; each tile includes two bounded network attempts and decoding.
+    const timeout = setTimeout(() => controller.abort(), Math.ceil(plan.tiles.length / 6) * TILE_TIMEOUT_MS + 5_000);
     try {
-        const plan = getFrameTerrainPlan({ ...track,
-            segments: measurements.map((segment) => segment.filter((point) => !knownElevation(point.elevation))).filter((segment) => segment.length) });
         const tiles = new Map<string, Float32Array>();
         let cursor = 0;
         await Promise.all(Array.from({ length: Math.min(6, plan.tiles.length) }, async () => {
             while (cursor < plan.tiles.length) {
                 const tile = plan.tiles[cursor++];
                 aborted(controller.signal);
-                const tileSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
-                const heights = await loadFrameTerrainTile(tile.url, { signal: tileSignal, fetcher });
+                const heights = await loadFrameTerrainTile(tile.url, { signal: controller.signal, fetcher });
                 tiles.set(`${tile.x}/${tile.y}`, heights);
             }
         }));

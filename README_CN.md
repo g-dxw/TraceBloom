@@ -46,8 +46,8 @@ TraceBloom 是一个在浏览器中制作轨迹海报与立体相框的工具。
 - **导入自己的轨迹**：支持 GPX / TCX / KML / KMZ，可选择文件或拖放导入。
 - **两步路链接导入**：粘贴公开轨迹链接或整段分享文字，直接获取轨迹。
 - **28 种主题配色**：从浅色极简到深色地图、暖色山野，切换主题即可预览效果。
-- **地图、卫星与照片背景**：调整矢量地图清晰度、卫星透明度，或加入本地 JPEG / PNG / WebP 照片并调整饱和度与透明度。
-- **等高线与地形**：叠加等高线和地形阴影；在相框模式中预览真实高程构建的 3D 地形。
+- **地图与照片背景**：调整矢量地图清晰度，或加入本地 JPEG / PNG / WebP 照片并调整饱和度与透明度。卫星影像入口暂时隐藏。
+- **等高线与地形**：分别开关等高线与地形叠加；在相框模式中预览真实高程构建的 3D 地形。
 - **自由编辑文字**：修改标题、副标题，调整文字区渐变遮罩；自动生成的副标题经手动修改后，会保留你的输入。
 - **活动统计与海拔曲线**：展示距离、运动时长、配速与累计爬升，也可隐藏统计区。
 - **平面海报与立体相框**：海报支持自定义分辨率与 PNG 下载；相框可预览效果，通过微信联系作者订购实物、人工安排发货。
@@ -78,7 +78,7 @@ TraceBloom 是一个在浏览器中制作轨迹海报与立体相框的工具。
 
 使用两步路链接导入时，服务端通过临时 Python requests 会话获取公开轨迹，将 GPX 数据返回浏览器，不保存轨迹、Cookie 或登录会话。需要账号权限的轨迹无法通过此方式获取。
 
-使用地图、地形、自动地点名称或卫星影像时，仍会按需请求外部数据：矢量地图来自 OpenFreeMap，高程来自公开 Terrarium 瓦片；地点反查通过服务端向 Nominatim 发送一个保留三位小数的代表坐标；卫星瓦片通过服务端代理获取。地图和高程请求也会涉及轨迹所在区域。
+使用地图、地形、自动地点名称或卫星影像时，仍会按需请求外部数据：矢量地图来自 OpenFreeMap；内置示例区域复用随项目提供的地形；中国附近区域优先通过本站接口获取已配置的天地图高程，海外区域使用 MapTiler Terrain RGB v2，失败时自动降级并保留实际来源署名；文件缺失海拔仍单独使用 Terrarium 数据补充，也通过本站接口请求。服务端使用有容量上限的内存缓存，并合并重复请求。地点反查通过服务端向 Nominatim 发送一个保留三位小数的代表坐标；保留的卫星瓦片接口通过服务端代理获取。地图和高程请求也会涉及轨迹所在区域。
 
 统计与绘图分别处理：优先采用文件自带运动时长，缺失时才估算；保留文件海拔，缺失点再补充地形数据。路线的显示简化和平滑不会改变活动统计。
 
@@ -138,13 +138,18 @@ cp .env.example .env
 | `NOMINATIM_URL` | 可选，地点反查服务地址；默认使用公开 Nominatim |
 | `TRACEBLOOM_2BULU_PYTHON` | 可选，两步路获取端的 Python 可执行文件；优先使用 `.venv-2bulu/bin/python3`，其次为 `python3` |
 | `TRACEBLOOM_2BULU_PROXY` | 可选，两步路请求使用的 HTTP(S) 代理；也支持标准 `HTTPS_PROXY` |
-| `TIANDITU_KEY` | 可选，中国附近区域的天地图卫星影像密钥，仅在服务端使用 |
+| `MAPTILER_KEY` | 可选，用于服务端获取 MapTiler Terrain RGB v2；兼容原有 `PUBLIC_MAPTILER_KEY`，私有 Key 优先 |
+| `TIANDITU_KEY` | 可选，中国附近区域优先使用的天地图高程与卫星影像密钥；需开通三维地形服务并配置服务器出口公网 IP 白名单，仅在服务端使用 |
 | `ARCGIS_API_KEY` | 可选，用于更高清的全球 Esri World Imagery；需具有底图瓦片访问权限的 ArcGIS API Key，仅在服务端使用 |
 | `ORIGIN` | 生产环境的公开访问地址，例如 `https://your-domain.example` |
 | `HOST` | Node 服务监听地址 |
 | `PORT` | Node 服务监听端口 |
 
-卫星图源按轨迹所在地图范围自动选择：中国附近区域优先使用已配置的天地图；海外轨迹优先使用已配置的 Esri，再使用免 Key 的 **EOX Sentinel-2 cloudless 2016**。其他图源失败时也会尝试 EOX。切换图源以整幅地图为单位，预览和 PNG 导出均保留实际来源署名。
+地形叠加可独立于等高线开关。除内置示例区域外，浏览器通过 `/tools/route-frame/terrain/` 同源接口获取地形。配置 `TIANDITU_KEY` 后，中国附近范围优先使用天地图真实高程：服务端解压并验证 150×150 个高程样本，浏览器将地理瓦片重采样到海报的墨卡托网格，供等高线、阴影、层叠地形和相框 3D 沙盘共用。目前保守以实测可用的第 12 级为请求上限；局部失败先尝试低一级天地图，再尝试全球来源。海外范围及未配置天地图时，使用已配置的 MapTiler Terrain RGB v2，失败时尝试低一级 Terrarium。所有来源均由服务端固定，不向客户端返回带 Key 的上游地址。完整地形缓存和进行中的相同请求可在编辑间复用，缩放海报不重新请求地形。旧内核不需要 `AbortSignal.any`、`AbortSignal.timeout` 或 `DecompressionStream`。地形绘制保留实际来源署名，不替换文件海拔，也不改变活动统计。
+
+同源入口减少了手机直接访问多个海外域名的依赖，但服务端仍需访问上游数据源；部署时需要分别验证国内用户到本站、服务端到天地图 / MapTiler / AWS 的网络连通性；天地图白名单填写服务器出口公网 IP，使用代理时需确认实际出口。内存缓存会在服务重启时清空。
+
+编辑器中的卫星影像入口暂时隐藏，底层接口和配置保留。卫星图源按轨迹所在地图范围自动选择：中国附近区域优先使用已配置的天地图；海外轨迹优先使用已配置的 Esri，再使用免 Key 的 **EOX Sentinel-2 cloudless 2016**。其他图源失败时也会尝试 EOX。切换图源以整幅地图为单位，预览和 PNG 导出均保留实际来源署名。
 
 EOX 备用图源是约 10 米分辨率的历史拼接影像，细节不及高清卫星图。项目固定使用允许按 **CC BY 4.0** 商用的 2016 图层，不使用免费许可限非商用的较新 EOX 图层。公开端点遵循合理使用原则，不提供可用性保证，详见 [EOX 使用与署名条款](https://cloudless.eox.at/documentation/faq)。Esri 需自行配置密钥，并遵循 [ArcGIS Location Platform 的额度与计费规则](https://developers.arcgis.com/pricing/)。
 
@@ -190,7 +195,7 @@ docs/assets/examples/           # README 案例预览
 - **[maptoposter-online](https://github.com/ianho7/maptoposter-online)**：主题配色与本 README 展示结构的参考；相关主题保留 [MIT 许可](static/route-frame/licenses/maptoposter-online-MIT.txt)。
 - **OpenStreetMap / OpenFreeMap**：矢量地图数据与服务；**Nominatim**：地点反查。
 - **天地图 / Esri World Imagery / EOX Sentinel-2 cloudless 2016**：卫星影像；EOX 影像包含经修改的 Copernicus Sentinel 数据，预览和导出保留其 CC BY 4.0 署名。
-- **Terrain Tiles / Terrarium**：高程数据，详见[数据来源](static/route-frame/terrain/README.md)与[署名说明](static/route-frame/terrain/attribution.md)。
+- **天地图高程 / MapTiler Terrain RGB v2 / Terrain Tiles / Terrarium**：地形绘制与高程数据。天地图、MapTiler 与 Terrarium 通过本站服务端接口获取，文件缺失海拔仍使用 Terrarium 数据补充，详见[数据来源](static/route-frame/terrain/README.md)与[署名说明](static/route-frame/terrain/attribution.md)。
 - **Big Shoulders / IBM Plex Sans**：字体，分别保留 [OFL](static/fonts/route-frame/OFL-BigShoulders.txt) 与 [OFL](static/fonts/IBMPlexSans/OFL.txt) 许可。
 
 本项目采用 **AGPL-3.0-only**，详见 [LICENSE](LICENSE)。地图、影像、地形及字体遵循各自的许可与署名要求。

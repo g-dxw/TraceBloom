@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "../fixtures";
 
@@ -62,7 +62,7 @@ async function recordMetricRendering(page: Page) {
         const originalFetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
             const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-            if (new URL(requestUrl, location.href).pathname.startsWith("/elevation-tiles-prod/terrarium/")) state.__metricDemCalls++;
+            if (new URL(requestUrl, location.href).pathname.startsWith("/elevation-tiles-prod/terrarium/") || new URL(requestUrl, location.href).pathname.startsWith("/tools/route-frame/terrain/terrarium/")) state.__metricDemCalls++;
             return originalFetch(input, init);
         };
     });
@@ -234,7 +234,7 @@ test.beforeEach(async ({ context, page }) => {
         window.fetch = async (input, init) => {
             const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
             const url = new URL(requestUrl, location.href);
-            if (url.hostname === "s3.amazonaws.com" && url.pathname.startsWith("/elevation-tiles-prod/terrarium/")) return new Response("", { status: 503 });
+            if ((url.hostname === "s3.amazonaws.com" && url.pathname.startsWith("/elevation-tiles-prod/terrarium/")) || url.pathname.startsWith("/tools/route-frame/terrain/terrarium/")) return new Response("", { status: 503 });
             return originalFetch(input, init);
         };
     });
@@ -556,6 +556,43 @@ async function syntheticSatelliteFixture(page: Page, providers: SyntheticImagery
     return { png, requests };
 }
 
+async function syntheticMapTilerTerrainFixture(page: Page) {
+    const base64 = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 512;
+        const context = canvas.getContext("2d")!;
+        const image = context.createImageData(512, 512);
+        // Encode a known, deliberately artificial elevation field as Mapbox
+        // terrain RGB. This proves decoded heights become visible relief.
+        for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++) {
+            const height = 800 + 180 * Math.sin(x / 40) + 100 * Math.cos(y / 50) + x * 0.3;
+            const encoded = Math.round((height + 10_000) * 10);
+            const index = (y * 512 + x) * 4;
+            image.data[index] = (encoded >> 16) & 255;
+            image.data[index + 1] = (encoded >> 8) & 255;
+            image.data[index + 2] = encoded & 255;
+            image.data[index + 3] = 255;
+        }
+        context.putImageData(image, 0, 0);
+        return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const png = Buffer.from(base64, "base64");
+    // Keep URLs containing the configured public key out of test artifacts.
+    const metadataRequests: string[] = [], tileRequests: string[] = [];
+    await page.route(url => url.pathname === `${toolApiPath}/terrain/sources`, async route => {
+        metadataRequests.push(new URL(route.request().url()).pathname);
+        await route.fulfill({
+            json: { provider: "maptiler", encoding: "mapbox-rgb", tileSize: 512, minZoom: 0, maxZoom: 14, attribution: "© MapTiler © OpenStreetMap contributors", template: `${toolApiPath}/terrain/maptiler/{z}/{x}/{y}` },
+            headers: { "access-control-allow-origin": "*" },
+        });
+    });
+    await page.route(url => /^\/tools\/route-frame\/terrain\/maptiler\/\d+\/\d+\/\d+$/.test(url.pathname), async route => {
+        tileRequests.push(new URL(route.request().url()).pathname);
+        await route.fulfill({ status: 200, contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body: png });
+    });
+    return { metadataRequests, tileRequests };
+}
+
 async function syntheticRasterPixels(page: Page, source: string) {
     return page.evaluate(async src => {
         const image = new Image();
@@ -587,6 +624,13 @@ async function posterViewportTransform(page: Page) {
     }));
 }
 
+async function posterPreviewPixels(page: Page) {
+    return page.getByTestId("poster-preview").evaluate(element => {
+        const image = element as HTMLImageElement;
+        return { width: image.naturalWidth, height: image.naturalHeight };
+    });
+}
+
 test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the poster without resizing its export", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await openStudio(page);
@@ -604,6 +648,8 @@ test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the 
     await expect(viewport).toHaveAccessibleName(/\S/);
     const image = page.getByTestId("poster-preview");
     const source = (await image.getAttribute("src"))!;
+    const initialPixels = await posterPreviewPixels(page);
+    expect(initialPixels).toEqual({ width: 1200, height: 1800 });
     const before = (await image.boundingBox())!;
     expect(await posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
     const anchor = { x: before.x + before.width * 0.4, y: before.y + before.height * 0.45 };
@@ -625,6 +671,8 @@ test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the 
     const panned = (await image.boundingBox())!;
     expect(panned.x - enlarged.x).toBeCloseTo(42, 0);
     expect(panned.y - enlarged.y).toBeCloseTo(28, 0);
+    await expect(image).toHaveAttribute("src", source);
+    expect(await posterPreviewPixels(page)).toEqual(initialPixels);
     await viewport.focus();
     const beforeKeyPan = await posterViewportTransform(page);
     await page.keyboard.press("ArrowLeft");
@@ -648,12 +696,47 @@ test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the 
     await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
     await page.mouse.wheel(0, -700);
     await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+    const exportTransform = await posterViewportTransform(page);
     await expect(image).toHaveAttribute("src", source);
     const poster = await pngDimensions(page, "export-poster");
     expect([poster.width, poster.height]).toEqual([1200, 1800]);
     await expectPosterResolution(page, 1200, 1800);
+    expect(await posterViewportTransform(page)).toEqual(exportTransform);
     await expect(image).toHaveAttribute("src", source);
+    expect(await posterPreviewPixels(page)).toEqual(initialPixels);
     await page.screenshot({ path: test.info().outputPath("desktop-canvas-zoom.png"), fullPage: true });
+});
+
+test.describe("poster preview pixel density", () => {
+    test.use({ viewport: { width: 1800, height: 1400 }, deviceScaleFactor: 2 });
+
+    test("keeps a high-DPR poster static while zooming and fitting a smaller viewport", async ({ page }) => {
+        await openStudio(page);
+        await expectPosterPreviewRatio(page, "2:3");
+        const initialPixels = await posterPreviewPixels(page);
+        const image = page.getByTestId("poster-preview");
+        const source = (await image.getAttribute("src"))!;
+        expect(await page.evaluate(() => devicePixelRatio)).toBe(2);
+        expect(initialPixels).toEqual({ width: 1200, height: 1800 });
+        await expectPosterResolution(page, 1200, 1800);
+
+        const viewport = page.getByTestId("poster-viewport");
+        const box = (await viewport.boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -700);
+        await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+        await viewport.focus();
+        await page.keyboard.press("Home");
+        await page.setViewportSize({ width: 1100, height: 850 });
+        await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+        await expectPosterPreviewRatio(page, "2:3");
+        // Observe after input has settled so an accidental delayed render is caught.
+        await page.waitForTimeout(600);
+        await expect(image).toHaveAttribute("src", source);
+        expect(await posterPreviewPixels(page)).toEqual(initialPixels);
+        await expectPosterResolution(page, 1200, 1800);
+        await page.screenshot({ path: test.info().outputPath("wide-high-dpr-static-preview.png"), fullPage: true });
+    });
 });
 
 test("zooms the 3D canvas with the wheel and keyboard and keeps view presets in the editor", async ({ page }) => {
@@ -695,6 +778,7 @@ test("pinches and drags the poster on a phone while keeping the dock and full-si
     const viewport = page.getByTestId("poster-viewport");
     const image = page.getByTestId("poster-preview");
     const source = (await image.getAttribute("src"))!;
+    expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
     const before = (await image.boundingBox())!;
     const box = (await viewport.boundingBox())!;
     const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -727,6 +811,7 @@ test("pinches and drags the poster on a phone while keeping the dock and full-si
         const poster = await pngDimensions(page, "export-poster");
         expect([poster.width, poster.height]).toEqual([1200, 1800]);
         expect(poster.name).toMatch(/-2x3-300dpi\.png$/i);
+        expect(await posterViewportTransform(page)).toEqual(afterPan);
         await page.screenshot({ path: test.info().outputPath("mobile-canvas-pinch.png"), fullPage: true });
         expect((await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
         for (const id of [4, 5]) {
@@ -1104,7 +1189,7 @@ test("waits for imported elevations before completing the frame preview or downl
         const originalFetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
             const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-            if (new URL(requestUrl, location.href).pathname.startsWith("/elevation-tiles-prod/terrarium/")) await pending;
+            if (new URL(requestUrl, location.href).pathname.startsWith("/elevation-tiles-prod/terrarium/") || new URL(requestUrl, location.href).pathname.startsWith("/tools/route-frame/terrain/terrarium/")) await pending;
             return originalFetch(input, init);
         };
     });
@@ -1412,11 +1497,24 @@ test("keeps poster downloads and manual resolution when WebGL is unavailable", a
     await openStudio(page);
     await expect(page.getByTestId("export-poster")).toBeEnabled();
     await expectPosterPreviewRatio(page, "2:3");
+    expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
     await expectPosterResolution(page, 1200, 1800);
     await setPosterPixelDimension(page, "width", 1800, 1800, 2700);
     await selectToggle(page, "mode-frame");
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-webgl", "unavailable", { timeout: 30_000 });
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+    const fallbackPixels = await posterPreviewPixels(page);
+    expect(Math.max(fallbackPixels.width, fallbackPixels.height)).toBe(1800);
+    const fallbackSource = (await page.getByTestId("poster-preview").getAttribute("src"))!;
+    const fallbackViewport = page.getByTestId("poster-viewport");
+    const fallbackBox = (await fallbackViewport.boundingBox())!;
+    await page.mouse.move(fallbackBox.x + fallbackBox.width / 2, fallbackBox.y + fallbackBox.height / 2);
+    await page.mouse.wheel(0, -700);
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId("poster-preview")).toHaveAttribute("src", fallbackSource);
+    expect(await posterPreviewPixels(page)).toEqual(fallbackPixels);
     await expect(page.getByTestId("export-scene")).toHaveCount(0);
     await expect(page.getByTestId("export-poster")).toHaveCount(0);
     await expect(page.getByTestId("purchase-frame")).toBeEnabled();
@@ -1488,6 +1586,7 @@ test("toggles real local contours, changes their density without reloading terra
     await expect(page.getByTestId("contour-toggle")).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("contour-density")).toBeHidden();
     await expect(page.getByTestId("terrain-shading")).toBeHidden();
+    await expect(page.getByTestId("terrain-overlay-toggle")).toHaveAttribute("aria-checked", "false");
     await expect(studio).toHaveAttribute("data-contour-status", "off");
     expect(terrainRequests).toHaveLength(0);
     await page.getByTestId("frame-title").fill("等高线 · 山野纪念");
@@ -1501,7 +1600,7 @@ test("toggles real local contours, changes their density without reloading terra
     await setSwitch(page, "contour-toggle", true);
     await expect(studio).toHaveAttribute("data-contour-status", "ready", { timeout: 60_000 });
     await expect(sliderThumb(page, "contour-density")).toHaveAttribute("aria-valuenow", "3");
-    await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "3");
+    await expect(page.getByTestId("terrain-shading")).toBeHidden();
     await expect(page.getByTestId("contour-status")).toContainText(/\d+/);
     await expect(page.getByTestId("export-poster")).toBeEnabled();
     const defaultSource = (await poster.getAttribute("src"))!;
@@ -1510,14 +1609,8 @@ test("toggles real local contours, changes their density without reloading terra
     expect(terrainRequestCount).toBeGreaterThan(0);
     expect(terrainRequests.every(url => new URL(url).origin === new URL(baseURL).origin)).toBe(true);
 
-    // Isolate the contour-density contract from the broad hillshade pixels.
-    // Otherwise any dense/sparse comparison could pass on an unchanged relief.
-    await sliderThumb(page, "terrain-shading").focus();
-    await page.keyboard.press("Home");
-    await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "0");
-    await expect(poster).not.toHaveAttribute("src", defaultSource);
-    await expect(page.getByTestId("export-poster")).toBeEnabled();
-    const linesOnlySource = (await poster.getAttribute("src"))!;
+    // Contours have their own switch; no hillshade may substitute for lines.
+    const linesOnlySource = defaultSource;
     expect(await changedMapPixels(page, plainSource, linesOnlySource)).toBeGreaterThan(100);
     await sliderThumb(page, "contour-density").focus();
     await page.keyboard.press("Home");
@@ -1543,15 +1636,7 @@ test("toggles real local contours, changes their density without reloading terra
     await expect(page.getByTestId("export-poster")).toBeEnabled();
     await page.getByTestId("theme-midnight").click();
     await expect(poster).toHaveAttribute("src", denseSource);
-    await sliderThumb(page, "terrain-shading").focus();
-    await page.keyboard.press("Home");
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.press("ArrowRight");
-    await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "3");
-    await expect(poster).not.toHaveAttribute("src", denseSource);
-    await expect(page.getByTestId("export-poster")).toBeEnabled();
-    const shadedDenseSource = (await poster.getAttribute("src"))!;
+    await expect(page.getByTestId("terrain-shading")).toBeHidden();
     expect(terrainRequests).toHaveLength(terrainRequestCount);
     await expect(page.getByTestId("frame-title")).toHaveValue("等高线 · 山野纪念");
     await expect(page.getByTestId("frame-subtitle")).toHaveValue("GULANGYU · 2026");
@@ -1565,13 +1650,13 @@ test("toggles real local contours, changes their density without reloading terra
     await showFrame(page);
     await expect(page.getByTestId("contour-toggle")).toHaveAttribute("aria-checked", "true");
     await expect(sliderThumb(page, "contour-density")).toHaveAttribute("aria-valuenow", "5");
-    await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "3");
+    await expect(page.getByTestId("terrain-shading")).toBeHidden();
     await expect(studio).toHaveAttribute("data-contour-status", "ready");
     await expectFrameReady(page);
     expect(terrainRequests).toHaveLength(terrainRequestCount);
     await selectToggle(page, "mode-poster");
     await expect(page.getByTestId("export-poster")).toBeEnabled();
-    await expect(poster).toHaveAttribute("src", shadedDenseSource);
+    await expect(poster).toHaveAttribute("src", denseSource);
     await setSwitch(page, "contour-toggle", false);
     await expect(studio).toHaveAttribute("data-contour-status", "off");
     await expect(page.getByTestId("contour-density")).toBeHidden();
@@ -1580,7 +1665,7 @@ test("toggles real local contours, changes their density without reloading terra
     await expect(page.getByTestId("export-poster")).toBeEnabled();
 });
 
-test("adjusts real DEM hillshade strength independently of contour density without refetching terrain", async ({ page }) => {
+test("toggles real DEM hillshade and adjusts its strength independently of contours without refetching terrain", async ({ page }) => {
     const terrainRequests: string[] = [];
     page.on("request", request => {
         const url = new URL(request.url());
@@ -1590,15 +1675,19 @@ test("adjusts real DEM hillshade strength independently of contour density witho
     const poster = page.getByTestId("poster-preview");
     const shading = sliderThumb(page, "terrain-shading");
     const statistics = await page.getByTestId("track-summary").innerText();
-    await setSwitch(page, "contour-toggle", true);
-    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-contour-status", "ready");
+    const plain = (await poster.getAttribute("src"))!;
+    const studio = page.getByTestId("route-frame-studio");
+    await expect(page.getByTestId("contour-toggle")).toHaveAttribute("aria-checked", "false");
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await expect(studio).toHaveAttribute("data-contour-status", "off");
+    await expect(page.getByTestId("contour-density")).toBeHidden();
     await expect(shading).toHaveAttribute("aria-valuenow", "3");
     await expect(shading).toHaveAttribute("aria-valuemin", "0");
     await expect(shading).toHaveAttribute("aria-valuemax", "5");
     await expect(shading).toHaveAttribute("role", "slider");
     await expect(page.getByTestId("export-poster")).toBeEnabled();
     const strength3 = (await poster.getAttribute("src"))!;
-    const interval = await page.getByTestId("contour-status").innerText();
     const terrainRequestCount = terrainRequests.length;
     expect(terrainRequestCount).toBeGreaterThan(0);
 
@@ -1619,8 +1708,8 @@ test("adjusts real DEM hillshade strength independently of contour density witho
     expect(strong.changed).toBeGreaterThan(1_000);
     expect(strong.totalDelta).toBeGreaterThan(normal.totalDelta);
     expect(await changedMapPixels(page, strength3, strength5)).toBeGreaterThan(1_000);
-    await expect(sliderThumb(page, "contour-density")).toHaveAttribute("aria-valuenow", "3");
-    await expect(page.getByTestId("contour-status")).toHaveText(interval);
+    await expect(page.getByTestId("contour-density")).toBeHidden();
+    await expect(studio).toHaveAttribute("data-contour-status", "off");
     await expect.poll(() => page.getByTestId("track-summary").innerText()).toBe(statistics);
     expect(terrainRequests).toHaveLength(terrainRequestCount);
 
@@ -1630,6 +1719,20 @@ test("adjusts real DEM hillshade strength independently of contour density witho
     await expect(shading).toHaveAttribute("aria-valuenow", "3");
     await expect(poster).toHaveAttribute("src", strength3);
     expect(terrainRequests).toHaveLength(terrainRequestCount);
+
+    await setSwitch(page, "contour-toggle", true);
+    await expect(studio).toHaveAttribute("data-contour-status", "ready");
+    await expect(poster).not.toHaveAttribute("src", strength3);
+    await expect(shading).toHaveAttribute("aria-valuenow", "3");
+    await setSwitch(page, "contour-toggle", false);
+    await expect(studio).toHaveAttribute("data-contour-status", "off");
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await expect(poster).toHaveAttribute("src", strength3);
+    expect(terrainRequests).toHaveLength(terrainRequestCount);
+    await setSwitch(page, "terrain-overlay-toggle", false);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "off");
+    await expect(shading).toBeHidden();
+    await expect(poster).toHaveAttribute("src", plain);
 });
 
 test("keeps contours independent of the vector map and local photo background on phones", async ({ page }) => {
@@ -1647,7 +1750,7 @@ test("keeps contours independent of the vector map and local photo background on
     await expect(page.getByTestId("mobile-download")).toBeEnabled();
     const withContours = (await page.getByTestId("poster-preview").getAttribute("src"))!;
     expect(await changedMapPixels(page, plain, withContours)).toBeGreaterThan(100);
-    for (const testId of ["contour-density", "terrain-shading"]) {
+    for (const testId of ["contour-density"]) {
         const control = sliderThumb(page, testId);
         await control.scrollIntoViewIfNeeded();
         await expect(control).toHaveAccessibleName(/\S/);
@@ -1658,7 +1761,16 @@ test("keeps contours independent of the vector map and local photo background on
         expect(layout.width).toBeGreaterThanOrEqual(44);
         expect(layout.height).toBeGreaterThanOrEqual(44);
     }
+    await expect(page.getByTestId("terrain-shading")).toBeHidden();
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-terrain-overlay-status", "ready");
     await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "3");
+    const hillshade = sliderThumb(page, "terrain-shading");
+    await hillshade.scrollIntoViewIfNeeded();
+    await expect(hillshade).toHaveAccessibleName(/\S/);
+    const hillshadeBox = (await hillshade.boundingBox())!;
+    expect(hillshadeBox.width).toBeGreaterThanOrEqual(44);
+    expect(hillshadeBox.height).toBeGreaterThanOrEqual(44);
 
     const photo = await page.evaluate(() => {
         const canvas = document.createElement("canvas");
@@ -1676,6 +1788,10 @@ test("keeps contours independent of the vector map and local photo background on
     const photoContours = (await page.getByTestId("poster-preview").getAttribute("src"))!;
     await setSwitch(page, "contour-toggle", false);
     await expect(page.getByTestId("poster-preview")).not.toHaveAttribute("src", photoContours);
+    await expect(page.getByTestId("mobile-download")).toBeEnabled();
+    await expect(page.getByTestId("terrain-overlay-toggle")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await setSwitch(page, "terrain-overlay-toggle", false);
     await expect(page.getByTestId("mobile-download")).toBeEnabled();
     const photoOnly = (await page.getByTestId("poster-preview").getAttribute("src"))!;
     expect(await changedMapPixels(page, photoOnly, photoContours)).toBeGreaterThan(100);
@@ -1893,6 +2009,7 @@ test("adjusts vector clarity in both themes and frame textures and adds real 3D 
     const frame = page.getByTestId("frame-preview");
     const canvas = page.getByTestId("frame-webgl-canvas");
     await expect(page.getByTestId("terrain3d-toggle")).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByTestId("terrain-overlay-toggle")).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("terrain3d-strength")).toBeHidden();
     await expect(studio).toHaveAttribute("data-terrain3d-status", "off");
     await expect(frame).toHaveAttribute("data-typography-layer", "paper");
@@ -1926,8 +2043,10 @@ test("adjusts vector clarity in both themes and frame textures and adds real 3D 
     await expect(frame).toHaveAttribute("data-typography-z", "24.08");
     await expect(frame).toHaveAttribute("data-typography-ready", "true");
     const defaultHeight = Number(await frame.getAttribute("data-terrain3d-max-height"));
-    expect(defaultHeight).toBeGreaterThan(11);
-    expect(defaultHeight).toBeLessThanOrEqual(17.01);
+    await expect(frame).toHaveAttribute("data-terrain3d-max-rise", /^\d+(?:\.\d+)?$/);
+    const heightBudget = Number(await frame.getAttribute("data-terrain3d-max-rise"));
+    expect(defaultHeight).toBeGreaterThan(0);
+    expect(defaultHeight).toBeLessThanOrEqual(heightBudget + 0.01);
     const vertices = Number(await frame.getAttribute("data-terrain3d-vertices"));
     expect(vertices).toBeGreaterThan(4);
     expect(vertices).toBeLessThanOrEqual(40_000);
@@ -1935,6 +2054,18 @@ test("adjusts vector clarity in both themes and frame textures and adds real 3D 
     const terrainRequestCount = terrainRequests.length;
     expect(terrainRequestCount).toBeGreaterThan(0);
     expect(terrainRequests.every(url => new URL(url).origin === new URL(baseURL).origin)).toBe(true);
+
+    const litTerrain = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(page.getByTestId("terrain-shading")).toBeVisible();
+    await expect(page.getByTestId("terrain-style-hillshade")).toBeVisible();
+    await expect(page.getByTestId("terrain-style-layered")).toBeVisible();
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await expectFrameReady(page);
+    await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(litTerrain);
+    expect(terrainRequests).toHaveLength(terrainRequestCount);
+    await setSwitch(page, "terrain-overlay-toggle", false);
+    await expectFrameReady(page);
 
     // Changing only vector clarity must rebuild the draped terrain texture
     // while leaving the DEM mesh and glass text intact.
@@ -1980,10 +2111,10 @@ test("adjusts vector clarity in both themes and frame textures and adds real 3D 
     const subtleFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
     await page.keyboard.press("End");
     await expect(strength).toHaveAttribute("aria-valuenow", "5");
-    await expect.poll(async () => Number(await frame.getAttribute("data-terrain3d-max-height"))).toBeGreaterThan(defaultHeight);
+    await expect.poll(async () => Number(await frame.getAttribute("data-terrain3d-max-height"))).toBeGreaterThanOrEqual(defaultHeight);
     await expectFrameReady(page);
     const strongHeight = Number(await frame.getAttribute("data-terrain3d-max-height"));
-    expect(strongHeight).toBeLessThanOrEqual(17.01);
+    expect(strongHeight).toBeLessThanOrEqual(heightBudget + 0.01);
     await expect.poll(() => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"))).not.toBe(subtleFrame);
 
     const darkFrame = await canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
@@ -2022,6 +2153,119 @@ test("adjusts vector clarity in both themes and frame textures and adds real 3D 
     expect(sliderBox!.height).toBeGreaterThanOrEqual(44);
     await closeMobileSettings(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("drapes both terrain styles over the existing 3D sandbox and keeps relief within the glass budget", async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const fixture = await syntheticMapTilerTerrainFixture(page);
+    let navigations = 0;
+    page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations++;
+    });
+    await openStudio(page);
+    await page.getByTestId("track-file").setInputFiles({ name: "terrain-sandbox.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const statistics = await page.getByTestId("track-summary").innerText();
+    const studio = page.getByTestId("route-frame-studio");
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+    await page.getByTestId("terrain-style-layered").click();
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const tileCount = fixture.tileRequests.length;
+    expect(tileCount).toBeGreaterThan(0);
+
+    await showFrame(page);
+    await setSwitch(page, "terrain3d-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain3d-status", "ready", { timeout: 60_000 });
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await expectFrameReady(page);
+    const frame = page.getByTestId("frame-preview");
+    const canvas = page.getByTestId("frame-webgl-canvas");
+    const readCanvas = () => canvas.evaluate(element => (element as HTMLCanvasElement).toDataURL("image/png"));
+    const readHeight = async () => Number(await frame.getAttribute("data-terrain3d-max-height"));
+    const readBudget = async () => Number(await frame.getAttribute("data-terrain3d-max-rise"));
+    await expect(frame).toHaveAttribute("data-terrain3d-max-rise", /^\d+(?:\.\d+)?$/);
+    const originalHeight = await readHeight();
+    const originalVertices = await frame.getAttribute("data-terrain3d-vertices");
+    const loadedNavigations = navigations;
+    expect(loadedNavigations).toBeGreaterThan(0);
+    expect(originalHeight).toBeGreaterThan(0);
+    expect(originalHeight).toBeLessThanOrEqual(await readBudget() + 0.01);
+    await expect(frame).toHaveAttribute("data-typography-layer", "glass");
+    await expect(frame).toHaveAttribute("data-typography-ready", "true");
+    await expect(page.getByTestId("terrain-style-layered")).toHaveAttribute("aria-pressed", "true");
+    await expect(sliderThumb(page, "terrain-shading")).toBeVisible();
+    const expectSameSurface = async () => {
+        expect(await readHeight()).toBeCloseTo(originalHeight, 2);
+        await expect(frame).toHaveAttribute("data-terrain3d-vertices", originalVertices!);
+        expect(fixture.tileRequests).toHaveLength(tileCount);
+        expect(await page.getByTestId("track-summary").innerText()).toBe(statistics);
+    };
+    await expectSameSurface();
+
+    const layered = await readCanvas();
+    await page.getByTestId("terrain-style-hillshade").click();
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await expectFrameReady(page);
+    await expect.poll(readCanvas).not.toBe(layered);
+    const hillshade = await readCanvas();
+    expect(await changedMapPixels(page, layered, hillshade)).toBeGreaterThan(100);
+    await expectSameSurface();
+    await page.getByTestId("terrain-style-layered").click();
+    await expectFrameReady(page);
+    await expect.poll(readCanvas).not.toBe(hillshade);
+    const density = sliderThumb(page, "terrain-layer-density");
+    await density.focus();
+    await density.press("Home");
+    await expect(density).toHaveAttribute("aria-valuenow", "1");
+    await expectFrameReady(page);
+    const sparse = await readCanvas();
+    await density.press("End");
+    await expect(density).toHaveAttribute("aria-valuenow", "5");
+    await expectFrameReady(page);
+    await expect.poll(readCanvas).not.toBe(sparse);
+    expect(await changedMapPixels(page, sparse, await readCanvas())).toBeGreaterThan(100);
+    await expectSameSurface();
+
+    const beforeView = await readCanvas();
+    await selectToggle(page, "view-side");
+    await expect.poll(readCanvas).not.toBe(beforeView);
+    await expectFrameReady(page);
+    const beforeRotation = await readCanvas();
+    await canvas.focus();
+    await canvas.press("ArrowLeft");
+    await expect.poll(readCanvas).not.toBe(beforeRotation);
+    await expectSameSurface();
+
+    const strength = sliderThumb(page, "terrain3d-strength");
+    await strength.focus();
+    await strength.press("End");
+    await expect(strength).toHaveAttribute("aria-valuenow", "5");
+    await expectFrameReady(page);
+    expect(await readHeight()).toBeLessThanOrEqual(await readBudget() + 0.01);
+    const relief = page.locator('#relief[role="slider"]');
+    await relief.focus();
+    await relief.press("End");
+    await expect(relief).toHaveAttribute("aria-valuenow", "2");
+    await expectFrameReady(page);
+    const thickRouteBudget = await readBudget();
+    expect(thickRouteBudget).toBeCloseTo(17, 2);
+    expect(await readHeight()).toBeLessThanOrEqual(thickRouteBudget + 0.01);
+    expect(await readHeight() + 2.38 + 1.2 * 2).toBeLessThan(22);
+    await relief.press("Home");
+    await expect(relief).toHaveAttribute("aria-valuenow", "0.5");
+    await expectFrameReady(page);
+    const thinRouteBudget = await readBudget();
+    expect(thinRouteBudget).toBeGreaterThan(thickRouteBudget);
+    expect(thinRouteBudget).toBeCloseTo(18.8, 2);
+    expect(await readHeight()).toBeLessThanOrEqual(thinRouteBudget + 0.01);
+    expect(await readHeight() + 2.38 + 1.2 * 0.5).toBeLessThan(22);
+    expect(fixture.metadataRequests).toHaveLength(1);
+    expect(fixture.tileRequests).toHaveLength(tileCount);
+    expect(await page.getByTestId("track-summary").innerText()).toBe(statistics);
+    expect(navigations).toBe(loadedNavigations);
+    await frame.screenshot({ path: test.info().outputPath("synthetic-layered-3d-sandbox.png") });
 });
 
 test("reports unavailable 3D terrain without a WebGL fallback, allows opt-out, and retries", async ({ page }) => {
@@ -2063,6 +2307,524 @@ test("reports unavailable 3D terrain without a WebGL fallback, allows opt-out, a
     await expectFrameReady(page);
     expect(await page.evaluate(() => (window as unknown as Window & { __terrain3dAttempts: number }).__terrain3dAttempts)).toBeGreaterThan(failedAttempts);
     await expect(studio).toHaveAttribute("data-webgl", "available");
+});
+
+for (const mobile of [false, true]) {
+    test(`shows independent terrain controls and hides the unpublished satellite entry on ${mobile ? "phones" : "desktop"}`, async ({ page }) => {
+        await page.setViewportSize(mobile ? { width: 375, height: 812 } : { width: 1440, height: 1000 });
+        const terrainRequests: string[] = [];
+        page.on("request", request => {
+            const url = new URL(request.url());
+            if (url.hostname === "api.maptiler.com" || url.pathname.includes("/route-frame/terrain/")) terrainRequests.push(url.pathname);
+        });
+        await openStudio(page);
+        if (mobile) await openMobileTool(page, "layers");
+        for (const id of ["map-style-satellite", "satellite-opacity", "satellite-source"]) await expect(page.getByTestId(id)).toHaveCount(0);
+        for (const id of ["contour-toggle", "terrain-overlay-toggle"]) {
+            const control = page.getByTestId(id);
+            await control.scrollIntoViewIfNeeded();
+            await expect(control).toHaveAttribute("aria-checked", "false");
+            await expect(control).toHaveAccessibleName(/\S/);
+            const box = (await control.boundingBox())!;
+            if (mobile) {
+                expect(box.width).toBeGreaterThanOrEqual(44);
+                expect(box.height).toBeGreaterThanOrEqual(44);
+            }
+        }
+        await expect(page.getByTestId("terrain-shading")).toBeHidden();
+        await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-terrain-overlay-status", "off");
+        expect(terrainRequests).toEqual([]);
+    });
+}
+
+test("renders MapTiler terrain independently and keeps its poster static across zoom, viewport, and DPR changes", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const fixture = await syntheticMapTilerTerrainFixture(page);
+    const client = await context.newCDPSession(page);
+    try {
+        await openStudio(page);
+        await page.getByTestId("track-file").setInputFiles({ name: "maptiler-ridge.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+        const studio = page.getByTestId("route-frame-studio");
+        await expect(studio).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+        const preview = page.getByTestId("poster-preview");
+        const plain = (await preview.getAttribute("src"))!;
+        const statistics = await page.getByTestId("track-summary").innerText();
+        expect(fixture.metadataRequests).toHaveLength(0);
+        expect(fixture.tileRequests).toHaveLength(0);
+        await recordMetricRendering(page);
+        await setSwitch(page, "terrain-overlay-toggle", true);
+        await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+        await expect(studio).toHaveAttribute("data-contour-status", "off");
+        await expect(page.getByTestId("contour-toggle")).toHaveAttribute("aria-checked", "false");
+        await expect(page.getByTestId("terrain-overlay-status")).toHaveAttribute("data-state", "ready");
+        await expect(page.getByTestId("export-poster")).toBeEnabled();
+        const terrain = (await preview.getAttribute("src"))!;
+        expect(await changedMapPixels(page, plain, terrain)).toBeGreaterThan(1_000);
+        expect(fixture.metadataRequests).toHaveLength(1);
+        const tileCount = fixture.tileRequests.length;
+        expect(tileCount).toBeGreaterThan(0);
+        expect(fixture.tileRequests.every(path => Number(path.split("/")[5]) <= 14)).toBe(true);
+        const drawnText = await page.evaluate(() => (window as unknown as Window & { __metricText: string[] }).__metricText.join(""));
+        expect(drawnText).toContain("MapTiler");
+        expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+
+        const viewport = page.getByTestId("poster-viewport");
+        const box = (await viewport.boundingBox())!;
+        const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.mouse.move(centre.x, centre.y);
+        await page.mouse.wheel(0, -700);
+        await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+        await page.mouse.down();
+        await page.mouse.move(centre.x + 42, centre.y + 28, { steps: 6 });
+        await page.mouse.up();
+        const transform = await posterViewportTransform(page);
+        await page.waitForTimeout(600);
+        expect(await posterViewportTransform(page)).toEqual(transform);
+        await expect(preview).toHaveAttribute("src", terrain);
+        expect(fixture.tileRequests).toHaveLength(tileCount);
+        await viewport.focus();
+        await page.keyboard.press("Home");
+        await page.keyboard.press("-");
+        await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeLessThan(1);
+        await page.keyboard.press("Home");
+        await page.setViewportSize({ width: 1100, height: 850 });
+        await client.send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 850, deviceScaleFactor: 3, mobile: false });
+        await expect.poll(() => page.evaluate(() => devicePixelRatio)).toBe(3);
+        await page.waitForTimeout(600);
+        await expect(preview).toHaveAttribute("src", terrain);
+        expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+        expect(fixture.metadataRequests).toHaveLength(1);
+        expect(fixture.tileRequests).toHaveLength(tileCount);
+        expect(await page.getByTestId("track-summary").innerText()).toBe(statistics);
+
+        await setPosterPixelDimension(page, "width", 1800, 1800, 2700);
+        await expect.poll(() => posterPreviewPixels(page), { timeout: 60_000 }).toEqual({ width: 1800, height: 2700 });
+        await expect(preview).not.toHaveAttribute("src", terrain);
+        await expect(page.getByTestId("export-poster")).toBeEnabled();
+        expect(fixture.tileRequests).toHaveLength(tileCount);
+        await setSwitch(page, "contour-toggle", true);
+        await expect(studio).toHaveAttribute("data-contour-status", "ready");
+        await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+        expect(fixture.tileRequests).toHaveLength(tileCount);
+        await setSwitch(page, "contour-toggle", false);
+        await expect(page.getByTestId("export-poster")).toBeEnabled();
+        const exported = await pngDimensions(page, "export-poster");
+        expect([exported.width, exported.height]).toEqual([1800, 2700]);
+        expect(fixture.tileRequests).toHaveLength(tileCount);
+        await page.screenshot({ path: test.info().outputPath("synthetic-maptiler-terrain-static-poster.png"), fullPage: true });
+    } finally {
+        await client.send("Emulation.clearDeviceMetricsOverride");
+        await client.detach();
+    }
+});
+
+test("renders layered terrain with independent density controls and reuses the same DEM when switching styles", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const fixture = await syntheticMapTilerTerrainFixture(page);
+    await openStudio(page);
+    await page.getByTestId("track-file").setInputFiles({ name: "layered-ridge.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+    const studio = page.getByTestId("route-frame-studio");
+    const preview = page.getByTestId("poster-preview");
+    await expect(page.getByTestId("track-summary")).toContainText("12");
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const statistics = await page.getByTestId("track-summary").innerText();
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    await expect(page.getByTestId("terrain-style-hillshade")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("terrain-layer-density")).toBeHidden();
+    const hillshade = (await preview.getAttribute("src"))!;
+    const tileCount = fixture.tileRequests.length;
+    expect(tileCount).toBeGreaterThan(0);
+    expect(fixture.metadataRequests).toHaveLength(1);
+
+    await page.getByTestId("terrain-style-layered").click();
+    await expect(page.getByTestId("terrain-style-layered")).toHaveAttribute("aria-pressed", "true");
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready");
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const density = sliderThumb(page, "terrain-layer-density");
+    await expect(density).toHaveAttribute("aria-valuenow", "3");
+    await expect(density).toHaveAttribute("aria-valuemin", "1");
+    await expect(density).toHaveAttribute("aria-valuemax", "5");
+    await expect(sliderThumb(page, "terrain-shading")).toHaveAttribute("aria-valuenow", "3");
+    const layered = (await preview.getAttribute("src"))!;
+    expect(await changedMapPixels(page, hillshade, layered)).toBeGreaterThan(1_000);
+    await expect(page.getByTestId("contour-toggle")).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByTestId("contour-density")).toBeHidden();
+    await expect(studio).toHaveAttribute("data-contour-status", "off");
+
+    await density.focus();
+    await density.press("Home");
+    await expect(density).toHaveAttribute("aria-valuenow", "1");
+    await expect(preview).not.toHaveAttribute("src", layered);
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const sparse = (await preview.getAttribute("src"))!;
+    await density.press("End");
+    await expect(density).toHaveAttribute("aria-valuenow", "5");
+    await expect(preview).not.toHaveAttribute("src", sparse);
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const dense = (await preview.getAttribute("src"))!;
+    // Compare the actual map region so a slider value or attribution change
+    // cannot substitute for changing elevation bands in the terrain image.
+    expect(await changedMapPixels(page, sparse, dense)).toBeGreaterThan(1_000);
+    await density.press("ArrowLeft");
+    await density.press("ArrowLeft");
+    await expect(density).toHaveAttribute("aria-valuenow", "3");
+    await expect(preview).toHaveAttribute("src", layered);
+    await page.getByTestId("terrain-style-hillshade").click();
+    await expect(page.getByTestId("terrain-style-hillshade")).toHaveAttribute("aria-pressed", "true");
+    await expect(preview).toHaveAttribute("src", hillshade);
+    await page.getByTestId("terrain-style-layered").click();
+    await expect(preview).toHaveAttribute("src", layered);
+    expect(fixture.metadataRequests).toHaveLength(1);
+    expect(fixture.tileRequests).toHaveLength(tileCount);
+    expect(await page.getByTestId("track-summary").innerText()).toBe(statistics);
+    await expect(studio).toHaveAttribute("data-contour-status", "off");
+    await page.screenshot({ path: test.info().outputPath("synthetic-layered-terrain-density.png"), fullPage: true });
+});
+
+for (const theme of ["midnight", "alpine"] as const) {
+    test(`masks layered terrain behind poster text in ${theme} without changing central terrain or refetching DEM`, async ({ page }) => {
+        test.setTimeout(150_000);
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        const fixture = await syntheticMapTilerTerrainFixture(page);
+        await openStudio(page);
+        await page.getByTestId("track-file").setInputFiles({ name: "masked-layered-ridge.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+        await expect(page.getByTestId("track-summary")).toContainText("12");
+        await page.getByTestId(`theme-${theme}`).click();
+        await expect(page.getByTestId(`theme-${theme}`)).toHaveAttribute("aria-pressed", "true");
+        await expectPosterPreviewRatio(page, "2:3");
+        await setSwitch(page, "terrain-overlay-toggle", true);
+        const studio = page.getByTestId("route-frame-studio");
+        await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+        await page.getByTestId("terrain-style-layered").click();
+        await expect(page.getByTestId("terrain-style-layered")).toHaveAttribute("aria-pressed", "true");
+        await expect(page.getByTestId("export-poster")).toBeEnabled();
+        const statistics = await page.getByTestId("track-summary").innerText();
+        const tileCount = fixture.tileRequests.length;
+        expect(tileCount).toBeGreaterThan(0);
+        expect(fixture.metadataRequests).toHaveLength(1);
+        expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+
+        const preview = page.getByTestId("poster-preview");
+        const mask = sliderThumb(page, "mask-opacity");
+        const images: Array<{ value: number; preview: string; exported: string }> = [];
+        for (const value of [0, 50, 100]) {
+            const previous = (await preview.getAttribute("src"))!;
+            await mask.focus();
+            await mask.press(value === 100 ? "End" : "Home");
+            if (value === 50) for (let step = 0; step < 10; step++) await mask.press("ArrowRight");
+            await expect(mask).toHaveAttribute("aria-valuenow", String(value));
+            await expect(preview).not.toHaveAttribute("src", previous);
+            await expect(page.getByTestId("export-poster")).toBeEnabled();
+            await expect(studio).toHaveAttribute("data-ready", "true");
+            const source = (await preview.getAttribute("src"))!;
+            const exported = await pngDimensions(page, "export-poster");
+            expect([exported.width, exported.height]).toEqual([1200, 1800]);
+            await writeFile(test.info().outputPath(`synthetic-layered-${theme}-mask-${value}.png`), exported.data);
+            images.push({ value, preview: source, exported: `data:image/png;base64,${exported.data.toString("base64")}` });
+            expect(fixture.metadataRequests).toHaveLength(1);
+            expect(fixture.tileRequests).toHaveLength(tileCount);
+            expect(await page.getByTestId("track-summary").innerText()).toBe(statistics);
+        }
+
+        const pixels = await page.evaluate(async ({ images, paper }) => {
+            const read = async (source: string) => {
+                const image = new Image();
+                image.src = source;
+                await image.decode();
+                const canvas = document.createElement("canvas");
+                canvas.width = image.width; canvas.height = image.height;
+                const context = canvas.getContext("2d")!;
+                context.drawImage(image, 0, 0);
+                return { width: canvas.width, height: canvas.height, data: context.getImageData(0, 0, canvas.width, canvas.height).data };
+            };
+            const sources = await Promise.all(images.map(async image => ({ value: image.value, preview: await read(image.preview), exported: await read(image.exported) })));
+            const first = sources[0].preview;
+            // Narrow patches outside the typography measure the actual
+            // top/bottom paper wash without glyph or chart pixels.
+            const regions = {
+                top: { left: 0.945, right: 0.975, top: 0.04, bottom: 0.08 },
+                bottom: { left: 0.945, right: 0.975, top: 0.85, bottom: 0.90 },
+                centre: { left: 0.1, right: 0.9, top: 0.3, bottom: 0.6 },
+            };
+            const sample = (data: Uint8ClampedArray, region: typeof regions.top) => {
+                let count = 0, distance = 0, changed = 0;
+                const colours = new Set<number>();
+                for (let y = Math.floor(first.height * region.top); y < first.height * region.bottom; y++) {
+                    for (let x = Math.floor(first.width * region.left); x < first.width * region.right; x++) {
+                        const offset = (y * first.width + x) * 4;
+                        distance += Math.abs(data[offset] - paper[0]) + Math.abs(data[offset + 1] - paper[1]) + Math.abs(data[offset + 2] - paper[2]);
+                        if (data[offset] !== first.data[offset] || data[offset + 1] !== first.data[offset + 1] || data[offset + 2] !== first.data[offset + 2]) changed++;
+                        colours.add((data[offset] << 16) | (data[offset + 1] << 8) | data[offset + 2]);
+                        count++;
+                    }
+                }
+                return { distance: distance / (count * 3), changed, colours: colours.size };
+            };
+            return sources.map(({ value, preview, exported }) => {
+                if (preview.width !== exported.width || preview.height !== exported.height) throw new Error("Mask preview/export dimensions differ");
+                let exportChangedPixels = 0;
+                // Include both text areas as well as terrain, rather than only
+                // comparing the map centre used by other terrain assertions.
+                for (let offset = 0; offset < preview.data.length; offset += 4) {
+                    if ([0, 1, 2, 3].some(channel => preview.data[offset + channel] !== exported.data[offset + channel])) exportChangedPixels++;
+                }
+                return { value, exportChangedPixels, top: sample(preview.data, regions.top), bottom: sample(preview.data, regions.bottom), centre: sample(preview.data, regions.centre) };
+            });
+        }, { images, paper: theme === "midnight" ? [17, 19, 22] : [242, 240, 234] });
+
+        for (const result of pixels) {
+            expect(result.exportChangedPixels, `${theme} mask ${result.value}: every preview/export pixel agrees`).toBe(0);
+            expect(result.centre.changed, `${theme} mask ${result.value}: central terrain remains unchanged`).toBe(0);
+            expect(result.centre.colours, "The unchanged centre contains visible terrain variation").toBeGreaterThan(32);
+        }
+        for (const region of ["top", "bottom"] as const) {
+            const distances = pixels.map(result => result[region].distance);
+            expect(distances[0], `${theme} ${region}: unmasked terrain is visible`).toBeGreaterThan(5);
+            expect(distances[1]).toBeLessThan(distances[0] * 0.7);
+            expect(distances[2]).toBeLessThan(distances[1] * 0.4);
+            // A paper wash deliberately retains a little of the map. Its
+            // remaining contrast must be below 12% of the unmasked terrain.
+            expect(distances[2]).toBeLessThan(distances[0] * 0.12);
+            expect(distances[2], `${theme} ${region}: full mask approaches paper colour`).toBeLessThan(10);
+            expect(pixels[2][region].changed).toBeGreaterThan(1_000);
+        }
+        await page.screenshot({ path: test.info().outputPath(`synthetic-layered-terrain-mask-${theme}.png`), fullPage: true });
+    });
+}
+
+test("keeps the layered terrain poster static during phone zoom and pan and exports the same pixels", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 900 });
+    const fixture = await syntheticMapTilerTerrainFixture(page);
+    await openStudio(page);
+    await openMobileTool(page, "source");
+    await page.getByTestId("track-file").setInputFiles({ name: "layered-phone-ridge.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+    await expect(page.getByTestId("track-summary")).toContainText("12");
+    await expect(page.getByTestId("mobile-download")).toBeEnabled();
+    const statistics = await page.getByTestId("track-summary").innerText();
+    await openMobileTool(page, "layers");
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+    await page.getByTestId("terrain-style-layered").click();
+    await expect(page.getByTestId("terrain-style-layered")).toHaveAttribute("aria-pressed", "true");
+    const density = sliderThumb(page, "terrain-layer-density");
+    await density.scrollIntoViewIfNeeded();
+    await expect(density).toHaveAccessibleName(/\S/);
+    const densityBox = (await density.boundingBox())!;
+    expect(densityBox.width).toBeGreaterThanOrEqual(44);
+    expect(densityBox.height).toBeGreaterThanOrEqual(44);
+    await density.focus();
+    await density.press("End");
+    await expect(density).toHaveAttribute("aria-valuenow", "5");
+    await closeMobileSettings(page);
+    await expect(page.getByTestId("mobile-download")).toBeEnabled();
+    const preview = page.getByTestId("poster-preview");
+    const layered = (await preview.getAttribute("src"))!;
+    const tileCount = fixture.tileRequests.length;
+    expect(tileCount).toBeGreaterThan(0);
+    expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+
+    const viewport = page.getByTestId("poster-viewport");
+    const box = (await viewport.boundingBox())!;
+    const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.wheel(0, -700);
+    await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+    const beforeDrag = await posterViewportTransform(page);
+    await page.mouse.down();
+    await page.mouse.move(centre.x + 35, centre.y + 24, { steps: 6 });
+    await page.mouse.up();
+    const transform = await posterViewportTransform(page);
+    expect(Math.hypot(transform.panX - beforeDrag.panX, transform.panY - beforeDrag.panY)).toBeGreaterThan(1);
+    await page.waitForTimeout(600);
+    expect(await posterViewportTransform(page)).toEqual(transform);
+    await expect(preview).toHaveAttribute("src", layered);
+    await viewport.focus();
+    await page.keyboard.press("Home");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(600);
+    await expect(preview).toHaveAttribute("src", layered);
+    expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+    const exported = await pngDimensions(page, "export-poster");
+    expect([exported.width, exported.height]).toEqual([1200, 1800]);
+    expect(await changedMapPixels(page, layered, `data:image/png;base64,${exported.data.toString("base64")}`)).toBe(0);
+    expect(fixture.metadataRequests).toHaveLength(1);
+    expect(fixture.tileRequests).toHaveLength(tileCount);
+    await openMobileTool(page, "source");
+    expect(await page.getByTestId("track-summary").innerText()).toBe(statistics);
+    await closeMobileSettings(page);
+    await page.screenshot({ path: test.info().outputPath("synthetic-layered-terrain-phone.png"), fullPage: true });
+});
+
+test("blocks incomplete terrain overlay exports, retries failure, and allows independent opt-out", async ({ page }) => {
+    await syntheticMapTilerTerrainFixture(page);
+    await page.addInitScript(() => {
+        const state = window as unknown as Window & { __terrainOverlayFails: boolean; __terrainOverlayAttempts: number };
+        state.__terrainOverlayFails = true;
+        state.__terrainOverlayAttempts = 0;
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (new URL(requestUrl, location.href).pathname.startsWith("/tools/route-frame/terrain/")) {
+                state.__terrainOverlayAttempts++;
+                if (state.__terrainOverlayFails) return new Response("Synthetic terrain outage", { status: 503 });
+            }
+            return originalFetch(input, init);
+        };
+    });
+    await openStudio(page);
+    await page.getByTestId("track-file").setInputFiles({ name: "terrain-failure.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const studio = page.getByTestId("route-frame-studio");
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "unavailable", { timeout: 60_000 });
+    await expect(studio).toHaveAttribute("data-contour-status", "off");
+    await expect(page.getByTestId("terrain-overlay-status")).toHaveAttribute("data-state", "unavailable");
+    await expect(page.getByTestId("retry-terrain-overlay")).toBeVisible();
+    await expect(page.getByTestId("export-poster")).toBeDisabled();
+    const attempts = await page.evaluate(() => (window as unknown as Window & { __terrainOverlayAttempts: number }).__terrainOverlayAttempts);
+    expect(attempts).toBeGreaterThan(0);
+    await page.getByTestId("retry-terrain-overlay").click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as Window & { __terrainOverlayAttempts: number }).__terrainOverlayAttempts)).toBeGreaterThan(attempts);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "unavailable");
+    await setSwitch(page, "terrain-overlay-toggle", false);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "off");
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "unavailable");
+    await page.evaluate(() => { (window as unknown as Window & { __terrainOverlayFails: boolean }).__terrainOverlayFails = false; });
+    await page.getByTestId("retry-terrain-overlay").click();
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+});
+
+test("discards late terrain overlay loading after opt-out and can load it again", async ({ page }) => {
+    await syntheticMapTilerTerrainFixture(page);
+    await page.addInitScript(() => {
+        const state = window as unknown as Window & { __releaseTerrainOverlay: () => void; __terrainOverlayWaiting: number; __terrainOverlayFinished: number };
+        state.__terrainOverlayWaiting = state.__terrainOverlayFinished = 0;
+        const gate = new Promise<void>(resolve => { state.__releaseTerrainOverlay = resolve; });
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (new URL(requestUrl, location.href).pathname.startsWith("/tools/route-frame/terrain/")) {
+                state.__terrainOverlayWaiting++;
+                await gate;
+                try { return await originalFetch(input, init); }
+                finally { state.__terrainOverlayFinished++; }
+            }
+            return originalFetch(input, init);
+        };
+    });
+    await openStudio(page);
+    await page.getByTestId("track-file").setInputFiles({ name: "late-terrain.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(gpx) });
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    const studio = page.getByTestId("route-frame-studio");
+    const preview = page.getByTestId("poster-preview");
+    const plain = (await preview.getAttribute("src"))!;
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect.poll(() => page.evaluate(() => (window as unknown as Window & { __terrainOverlayWaiting: number }).__terrainOverlayWaiting)).toBeGreaterThan(0);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "loading");
+    await expect(preview).toHaveAttribute("src", plain);
+    await setSwitch(page, "terrain-overlay-toggle", false);
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+    await page.evaluate(() => (window as unknown as Window & { __releaseTerrainOverlay: () => void }).__releaseTerrainOverlay());
+    await expect.poll(() => page.evaluate(() => (window as unknown as Window & { __terrainOverlayFinished: number }).__terrainOverlayFinished)).toBeGreaterThan(0);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "off");
+    await expect(preview).toHaveAttribute("src", plain);
+    await setSwitch(page, "terrain-overlay-toggle", true);
+    await expect(studio).toHaveAttribute("data-terrain-overlay-status", "ready", { timeout: 60_000 });
+    await expect(preview).not.toHaveAttribute("src", plain);
+    await expect(page.getByTestId("export-poster")).toBeEnabled();
+});
+
+// Satellite rendering remains covered by its unit tests. These historical
+// browser scenarios require a product entry that is currently unpublished.
+test.describe.skip("unpublished satellite UI", () => {
+
+test("keeps a satellite poster static across zoom, pan, viewport, and DPR changes until its resolution is edited", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const fixture = await syntheticSatelliteFixture(page);
+    const client = await context.newCDPSession(page);
+    try {
+        await openStudio(page);
+        // A broad route leaves room below the provider's maximum zoom, so an
+        // accidental resolution upgrade would need more satellite tiles.
+        const points = Array.from({ length: 12 }, (_, index) =>
+            `<trkpt lat="${29.56 + Math.sin(index / 2) * 0.01}" lon="${106.55 + index * 0.04}"><ele>${210 + index * 7}</ele><time>${new Date(Date.UTC(2026, 10, 28, 1, index)).toISOString()}</time></trkpt>`,
+        ).join("");
+        const broadGpx = `<gpx version="1.1" creator="Satellite quality regression" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>BROAD RIDGE</name><trkseg>${points}</trkseg></trk></gpx>`;
+        await page.getByTestId("track-file").setInputFiles({ name: "broad-ridge.gpx", mimeType: "application/gpx+xml", buffer: Buffer.from(broadGpx) });
+        const studio = page.getByTestId("route-frame-studio");
+        await expect(studio).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+        const summary = await page.getByTestId("track-summary").innerText();
+        await page.getByTestId("map-style-satellite").click();
+        await expect(studio).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+        const preview = page.getByTestId("poster-preview");
+        const originalSource = (await preview.getAttribute("src"))!;
+        expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+        expect((await syntheticRasterPixels(page, originalSource)).magenta).toBeGreaterThan(1_000);
+        const originalRequests = fixture.requests.length;
+        expect(originalRequests).toBeGreaterThan(0);
+
+        const viewport = page.getByTestId("poster-viewport");
+        const box = (await viewport.boundingBox())!;
+        const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.mouse.move(centre.x, centre.y);
+        await page.mouse.wheel(0, -700);
+        await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
+        await page.mouse.down();
+        await page.mouse.move(centre.x + 42, centre.y + 28, { steps: 6 });
+        await page.mouse.up();
+        const transform = await posterViewportTransform(page);
+        expect(transform.panX).toBeGreaterThan(0);
+        expect(transform.panY).toBeGreaterThan(0);
+        // Observe after input has settled so an accidental delayed render is caught.
+        await page.waitForTimeout(600);
+        expect(await posterViewportTransform(page)).toEqual(transform);
+        expect(fixture.requests).toHaveLength(originalRequests);
+        await expect(preview).toBeVisible();
+        await expect(preview).toHaveAttribute("src", originalSource);
+        expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+
+        await viewport.focus();
+        await page.keyboard.press("Home");
+        await page.keyboard.press("-");
+        await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeLessThan(1);
+        await page.keyboard.press("Home");
+        await page.setViewportSize({ width: 1100, height: 850 });
+        await client.send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 850, deviceScaleFactor: 3, mobile: false });
+        await expect.poll(() => page.evaluate(() => devicePixelRatio)).toBe(3);
+        await page.waitForTimeout(600);
+        await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+        await expect(preview).toHaveAttribute("src", originalSource);
+        expect(await posterPreviewPixels(page)).toEqual({ width: 1200, height: 1800 });
+        expect(fixture.requests).toHaveLength(originalRequests);
+        await expect(studio).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+        expect(await page.getByTestId("track-summary").innerText()).toBe(summary);
+        await expectPosterResolution(page, 1200, 1800);
+
+        await setPosterPixelDimension(page, "width", 1800, 1800, 2700);
+        await expect(preview).not.toHaveAttribute("src", originalSource);
+        await expect.poll(() => posterPreviewPixels(page), { timeout: 60_000 }).toEqual({ width: 1800, height: 2700 });
+        await expect(studio).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+        expect((await syntheticRasterPixels(page, (await preview.getAttribute("src"))!)).magenta).toBeGreaterThan(1_000);
+        const requestsAfterResolutionEdit = fixture.requests.length;
+        const opacity = sliderThumb(page, "satellite-opacity");
+        for (const key of ["Home", "End"]) {
+            const source = (await preview.getAttribute("src"))!;
+            await opacity.focus();
+            await page.keyboard.press(key);
+            await expect(preview).not.toHaveAttribute("src", source);
+            await expect(studio).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+            expect(fixture.requests).toHaveLength(requestsAfterResolutionEdit);
+        }
+        await page.screenshot({ path: test.info().outputPath("satellite-static-poster-resolution.png"), fullPage: true });
+    } finally {
+        await client.send("Emulation.clearDeviceMetricsOverride");
+        await client.detach();
+    }
 });
 
 test("composites satellite raster pixels, adjusts opacity without refetching, and exports on phones", async ({ page }) => {
@@ -2275,6 +3037,9 @@ for (const esriUnavailable of [false, true]) {
         const studio = page.getByTestId("route-frame-studio");
         const preview = page.getByTestId("poster-preview");
         await expect(studio).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
+        await expect(studio).toHaveAttribute("data-map-provider", "eox");
+        await expect(page.getByTestId("satellite-source")).toContainText("EOX");
+        await expect(page.getByTestId("satellite-source")).toContainText("细节有限");
         await expect(page.getByTestId("export-poster")).toBeEnabled();
         expect(fixture.requests.length).toBeGreaterThan(0);
         expect(fixture.requests.every(request => new URL(request).searchParams.get("provider") === "eox")).toBe(true);
@@ -2561,4 +3326,6 @@ test("falls back from missing satellite coverage to usable imagery and remembers
     expect(exportedColours.cyan).toBeGreaterThan(1_000);
     await expect(studio).toHaveAttribute("data-map-status", "ready");
     await page.screenshot({ path: test.info().outputPath("synthetic-satellite-coverage-fallback.png"), fullPage: true });
+});
+
 });

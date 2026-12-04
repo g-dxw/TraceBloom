@@ -46,8 +46,8 @@ The repository uses compressed WebP previews with the original aspect ratios and
 - **Import your own routes** — Open or drag and drop GPX / TCX / KML / KMZ files.
 - **Import a 2bulu link** — Paste a public track URL or the full share text to fetch the route directly.
 - **28 color themes** — Switch between light minimal styles, dark maps, and warm outdoor palettes with live previews.
-- **Map, satellite, and photo backgrounds** — Adjust vector map contrast and satellite opacity, or add a local JPEG / PNG / WebP photo with saturation and opacity controls.
-- **Contours and terrain** — Add contour lines and terrain shading, or preview 3D terrain built from real elevation data in frame mode.
+- **Map and photo backgrounds** — Adjust vector map contrast, or add a local JPEG / PNG / WebP photo with saturation and opacity controls. Satellite imagery controls are temporarily hidden.
+- **Contours and terrain** — Toggle contour lines and terrain shading independently, or preview 3D terrain built from real elevation data in frame mode.
 - **Editable text** — Customize titles, subtitles, and text-area gradient overlays. Manual edits to an automatically generated subtitle are preserved.
 - **Activity statistics and elevation profiles** — Show distance, moving time, pace, and elevation gain, or hide the statistics section.
 - **Flat posters and 3D frames** — Download a poster as PNG, or preview a frame and contact the author on WeChat to order a physical piece with manual fulfillment.
@@ -78,7 +78,7 @@ Tracks and photos are parsed, processed, and rendered in your browser. Original 
 
 When you import a 2bulu link, the server uses a temporary Python requests session to fetch the public track and return GPX data to your browser. Tracks, cookies, and login sessions are not saved. Private or login-only tracks cannot be imported this way.
 
-Maps, terrain, automatic place names, and satellite imagery still require external data requests as needed. Vector maps come from OpenFreeMap, and elevation data comes from public Terrarium tiles. Place lookup sends a single representative coordinate rounded to three decimal places to Nominatim through the server. Satellite tiles are also fetched through a server proxy. Map and elevation requests reveal the area containing the route.
+Maps, terrain, automatic place names, and satellite imagery still require external data requests as needed. Vector maps come from OpenFreeMap. The bundled sample area reuses local terrain data; elsewhere, rendered terrain prefers configured Tianditu elevation for China-region viewports and MapTiler Terrain RGB v2 globally through the same-origin terrain endpoint, with automatic fallback and attribution to the actual source. Missing recorded elevations are filled separately from Terrarium through the same endpoint. The server shares duplicate requests and keeps a bounded memory cache. Place lookup sends a single representative coordinate rounded to three decimal places to Nominatim through the server. The retained satellite tile endpoints use a server proxy. Map and elevation requests reveal the area containing the route.
 
 Statistics are calculated separately from the displayed route. Moving time from the file takes priority and is estimated only when missing. File elevations are preserved, with terrain data used to fill gaps. Display simplification and smoothing do not change activity statistics.
 
@@ -138,13 +138,18 @@ cp .env.example .env
 | `NOMINATIM_URL` | Optional place lookup service URL; defaults to public Nominatim |
 | `TRACEBLOOM_2BULU_PYTHON` | Optional Python executable for 2bulu link import; defaults to local `.venv-2bulu/bin/python3`, then `python3` |
 | `TRACEBLOOM_2BULU_PROXY` | Optional HTTP(S) proxy for 2bulu requests; standard `HTTPS_PROXY` is also supported |
-| `TIANDITU_KEY` | Optional Tianditu satellite imagery for routes in the China region; server-only key |
+| `MAPTILER_KEY` | Optional server key for MapTiler Terrain RGB v2; legacy `PUBLIC_MAPTILER_KEY` remains supported, with the private key taking precedence |
+| `TIANDITU_KEY` | Optional Tianditu elevation and satellite imagery for China-region routes; enable the 3D terrain service and whitelist the server outbound public IP; server-only key |
 | `ARCGIS_API_KEY` | Optional Esri World Imagery for higher-detail global satellite imagery; server-only ArcGIS API key with basemap tiles access |
 | `ORIGIN` | Public production URL, such as `https://your-domain.example` |
 | `HOST` | Node server listening address |
 | `PORT` | Node server listening port |
 
-Satellite sources are selected from the route's map area. Tianditu is preferred for the China region when configured; overseas routes use configured Esri imagery, then fall back to **EOX Sentinel-2 cloudless 2016** without a key. EOX also provides the fallback when other sources fail. Source changes apply to the complete map, and preview and PNG exports retain the actual source attribution.
+The terrain overlay is independent of contour lines. Outside the bundled sample area, terrain uses the same-origin `/tools/route-frame/terrain/` endpoints. With `TIANDITU_KEY`, China-region viewports prefer Tianditu elevation. The server decompresses and validates 150×150 height samples; the browser resamples geographic tiles into the shared Mercator grid for contours, shading, layered terrain, and the frame sand table. Tianditu requests are conservatively capped at verified API level 12; missing coverage first tries a lower Tianditu level, then global sources. Overseas viewports and installations without a Tianditu key retain configured MapTiler Terrain RGB v2 with lower-zoom Terrarium fallback. The server resolves fixed-provider tiles without returning authenticated upstream URLs. Completed terrain and in-flight requests are reused during edits, and zooming the poster does not fetch terrain again. Older engines do not require `AbortSignal.any`, `AbortSignal.timeout`, or `DecompressionStream`. Terrain rendering retains source attribution and does not replace file elevations or change activity statistics.
+
+The same-origin endpoint reduces mobile requests to overseas domains, but the server still needs upstream access. Verify both mainland users reaching the app and the deployed server reaching Tianditu / MapTiler / AWS. Tianditu requires the actual server outbound public IP in its whitelist, including any proxy exit used. The memory cache is cleared on server restart.
+
+Satellite controls are currently hidden in the editor. The retained satellite sources are selected from the route's map area. Tianditu is preferred for the China region when configured; overseas routes use configured Esri imagery, then fall back to **EOX Sentinel-2 cloudless 2016** without a key. EOX also provides the fallback when other sources fail. Source changes apply to the complete map, and preview and PNG exports retain the actual source attribution.
 
 The EOX fallback is a roughly 10 m historical mosaic, so it has less fine detail than high-resolution imagery. The pinned 2016 layer permits commercial use under **CC BY 4.0**; newer free EOX layers have different, non-commercial terms and are not used here. Its public endpoints are subject to fair use and provide no availability guarantee. See the [EOX usage and attribution terms](https://cloudless.eox.at/documentation/faq). Esri requires your own key and remains subject to [ArcGIS Location Platform quotas and pricing](https://developers.arcgis.com/pricing/).
 
@@ -190,7 +195,7 @@ See [docs/migration.md](docs/migration.md) for migration scope and provenance.
 - **[maptoposter-online](https://github.com/ianho7/maptoposter-online)** — Reference for color themes and this README's presentation. Adapted themes retain their [MIT license](static/route-frame/licenses/maptoposter-online-MIT.txt).
 - **OpenStreetMap / OpenFreeMap** — Vector map data and services; **Nominatim** — Place lookup.
 - **Tianditu / Esri World Imagery / EOX Sentinel-2 cloudless 2016** — Satellite imagery. EOX imagery contains modified Copernicus Sentinel data and retains its CC BY 4.0 attribution in previews and exports.
-- **Terrain Tiles / Terrarium** — Elevation data. See the [data sources](static/route-frame/terrain/README.md) and [attribution](static/route-frame/terrain/attribution.md).
+- **Tianditu elevation / MapTiler Terrain RGB v2 / Terrain Tiles / Terrarium** — Terrain rendering and elevation data. Tianditu, MapTiler, and Terrarium use the same-origin server endpoint; recorded elevation completion retains Terrarium data. See the [data sources](static/route-frame/terrain/README.md) and [attribution](static/route-frame/terrain/attribution.md).
 - **Big Shoulders / IBM Plex Sans** — Fonts with their respective [OFL](static/fonts/route-frame/OFL-BigShoulders.txt) and [OFL](static/fonts/IBMPlexSans/OFL.txt) licenses.
 
 This project is licensed under **AGPL-3.0-only**. See [LICENSE](LICENSE). Maps, imagery, terrain, and fonts remain subject to their respective licenses and attribution requirements.

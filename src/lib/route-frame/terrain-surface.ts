@@ -1,5 +1,6 @@
 import { BufferGeometry, Float32BufferAttribute } from 'three';
 import type { FrameContourGrid } from './contours';
+import { getFrameTerrainMaxRiseMm } from './frame-depth';
 import type { FrameLayout } from './types';
 
 const EARTH_CIRCUMFERENCE_M = 40_075_016.68557849;
@@ -7,8 +8,8 @@ const MAX_DEM_WIDTH = 320;
 const MAX_DEM_HEIGHT = 480;
 export const FRAME_TERRAIN_SURFACE_MAX_WIDTH = 128;
 export const FRAME_TERRAIN_SURFACE_MAX_HEIGHT = 192;
-/** 17 + the route's 2.4 mm maximum thickness + 2.38 mm scene offset stays below glass at Z=22. */
-export const FRAME_TERRAIN_SURFACE_MAX_RISE_MM = 17;
+/** The default reserves room for the thickest supported route below the glass. */
+export const FRAME_TERRAIN_SURFACE_MAX_RISE_MM = getFrameTerrainMaxRiseMm(2);
 /** The solid reaches the backing board when the paper sits at scene z = 2.3 mm. */
 export const FRAME_TERRAIN_SURFACE_BASE_Z_MM = -0.3;
 const STRENGTH_FACTORS = [0.35, 0.55, 0.8, 0.9, 1] as const;
@@ -33,6 +34,11 @@ export interface FrameTerrainSurface {
     flat: boolean;
 }
 
+export interface FrameTerrainSurfaceOptions {
+    /** Available height above the paper after reserving space for the route and glass. */
+    maxRiseMm?: number;
+}
+
 const clamp = (value: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, value));
 const validHeight = (value: number) => Number.isFinite(value) && value >= -12_000 && value <= 10_000;
 
@@ -53,7 +59,12 @@ function interval(values: readonly number[], value: number): number {
  * Heights use the full-page DEM's physical horizontal scale, with a capped
  * presentation exaggeration rather than inventing relief on flat ground.
  */
-export function createFrameTerrainSurface(grid: FrameContourGrid, layout: FrameLayout, strength = 3): FrameTerrainSurface {
+export function createFrameTerrainSurface(
+    grid: FrameContourGrid,
+    layout: FrameLayout,
+    strength = 3,
+    options: FrameTerrainSurfaceOptions = {},
+): FrameTerrainSurface {
     const { width, height, values, world } = grid;
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2 ||
         width > MAX_DEM_WIDTH || height > MAX_DEM_HEIGHT || values.length !== width * height ||
@@ -83,7 +94,12 @@ export function createFrameTerrainSurface(grid: FrameContourGrid, layout: FrameL
     const strengthFactor = STRENGTH_FACTORS[lowerStrength] + strengthFraction *
         (STRENGTH_FACTORS[Math.min(STRENGTH_FACTORS.length - 1, lowerStrength + 1)] - STRENGTH_FACTORS[lowerStrength]);
     const flat = rangeM < 0.05;
-    const amplitude = flat ? 0 : Math.min(FRAME_TERRAIN_SURFACE_MAX_RISE_MM, rangeM * layout.width / groundWidthM * 7) * strengthFactor;
+    const requestedMaxRiseMm = options.maxRiseMm;
+    const maxRiseMm = typeof requestedMaxRiseMm === 'number' && Number.isFinite(requestedMaxRiseMm) && requestedMaxRiseMm >= 0
+        ? Math.min(requestedMaxRiseMm, getFrameTerrainMaxRiseMm(0.5))
+        : FRAME_TERRAIN_SURFACE_MAX_RISE_MM;
+    // One linear scale preserves all relative heights, including capped peaks.
+    const amplitude = flat ? 0 : Math.min(maxRiseMm, rangeM * layout.width / groundWidthM * 7) * strengthFactor;
     const sample = (pageX: number, pageY: number) => {
         const sx = clamp(pageX / layout.width, 0, 1) * (width - 1);
         const sy = clamp(pageY / layout.height, 0, 1) * (height - 1);

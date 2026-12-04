@@ -26,16 +26,19 @@ export function isFrameImageryProviderId(value: unknown): value is FrameImageryP
     return value === 'tianditu' || value === 'esri' || value === 'eox';
 }
 
-/** This is a source-selection heuristic, not an administrative boundary. */
+/** A source-selection heuristic shared by imagery and elevation, not an administrative boundary. */
+export function isFrameChinaBounds(bounds: { west: number; south: number; east: number; north: number }): boolean {
+    const { west, south, east, north } = bounds;
+    return [west, south, east, north].every(Number.isFinite)
+        && west <= east && south <= north
+        && west >= 73.5 && east <= 135.1 && south >= 18 && north <= 53.6;
+}
+
 export function orderFrameImageryProviders(
     providers: readonly FrameImageryProvider[],
     bounds: { west: number; south: number; east: number; north: number },
 ): FrameImageryProvider[] {
-    const { west, south, east, north } = bounds;
-    const domesticViewport = [west, south, east, north].every(Number.isFinite)
-        && west <= east && south <= north
-        && west >= 73.5 && east <= 135.1 && south >= 18 && north <= 53.6;
-    const order: FrameImageryProviderId[] = domesticViewport ? ['tianditu', 'esri', 'eox'] : ['esri', 'eox'];
+    const order: FrameImageryProviderId[] = isFrameChinaBounds(bounds) ? ['tianditu', 'esri', 'eox'] : ['esri', 'eox'];
     return order.flatMap(id => {
         const provider = providers.find(item => item.id === id);
         return provider ? [provider] : [];

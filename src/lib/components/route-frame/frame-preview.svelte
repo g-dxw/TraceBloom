@@ -2,11 +2,15 @@
     import { onMount, untrack } from 'svelte';
     import type * as Three from 'three';
     import type { OrbitControls as OrbitControlsType } from 'three/examples/jsm/controls/OrbitControls.js';
-    import type { FrameContourStatus, FrameDesign, FrameTerrainStatus, FrameTrack, FrameView } from '$lib/route-frame/types';
+    import type { FrameContourStatus, FrameDesign, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTrack, FrameView } from '$lib/route-frame/types';
+    import { classifyFrameTerrainFailure } from '$lib/route-frame/terrain-diagnostics';
     import { getFrameMapLayout, getFramePalette, renderFramePoster, renderFrameTypography } from '$lib/route-frame/poster';
     import { FRAME_CONTOUR_ATTRIBUTION, loadFrameTerrainGrid } from '$lib/route-frame/contours';
     import { getFrameTheme } from '$lib/route-frame/themes';
     import { getFrameLayout } from '$lib/route-frame/track';
+    import { FRAME_PAPER_Z_MM, FRAME_ROUTE_Z_MM, FRAME_GLASS_CENTER_Z_MM, FRAME_GLASS_THICKNESS_MM, getFrameTerrainMaxRiseMm } from '$lib/route-frame/frame-depth';
+
+    const glassTypographyZ = FRAME_GLASS_CENTER_Z_MM + FRAME_GLASS_THICKNESS_MM / 2 + 0.08;
 
     interface Props {
         track: FrameTrack;
@@ -15,12 +19,17 @@
         onready?: (ready: boolean) => void;
         onerror?: (message: string) => void;
         onmapstatus?: (status: 'loading' | 'ready' | 'unavailable' | 'off') => void;
+        onsatellitedetails?: (details: FrameSatelliteDetails) => void;
         oncontourstatus?: (status: FrameContourStatus, intervalM?: number) => void;
         onterrainstatus?: (status: FrameTerrainStatus) => void;
+        onterrainoverlaystatus?: (status: FrameTerrainStatus) => void;
+        oncontourfailure?: (failure: FrameTerrainFailure) => void;
+        onterrainfailure?: (failure: FrameTerrainFailure) => void;
+        onterrainoverlayfailure?: (failure: FrameTerrainFailure) => void;
         language?: 'zh' | 'en';
     }
 
-    let { track, design, view = 'perspective', onready, onerror, onmapstatus, oncontourstatus, onterrainstatus, language = 'zh' }: Props = $props();
+    let { track, design, view = 'perspective', onready, onerror, onmapstatus, onsatellitedetails, oncontourstatus, onterrainstatus, onterrainoverlaystatus, oncontourfailure, onterrainfailure, onterrainoverlayfailure, language = 'zh' }: Props = $props();
     let container: HTMLDivElement;
     let initialized = $state(false);
     let loading = $state(true);
@@ -48,8 +57,11 @@
     let currentDesign: FrameDesign | null = null;
     let currentMapStatus: 'loading' | 'ready' | 'unavailable' | 'off' = 'off';
     let currentContourStatus: FrameContourStatus = 'off';
+    let currentTerrainOverlayStatus = $state<FrameTerrainStatus>('off');
     let currentTerrainStatus = $state<FrameTerrainStatus>('off');
     let terrainMaxHeight = $state(0);
+    let terrainMaxRise = $state(0);
+    let terrainRangeM = $state(0);
     let terrainVertices = $state(0);
     let typographyLayer = $state<'paper' | 'glass'>('paper');
     let typographyReady = $state(false);
@@ -72,6 +84,8 @@
             mapStyle: design.mapStyle, satelliteOpacity: design.satelliteOpacity,
             mapContrast: design.mapContrast,
             showContours: design.showContours, contourDensity: design.contourDensity,
+            showTerrainOverlay: design.showTerrainOverlay,
+            terrainStyle: design.terrainStyle,
             terrainShading: design.terrainShading,
             showTerrain3d: design.showTerrain3d, terrain3dStrength: design.terrain3dStrength,
         };
@@ -397,8 +411,12 @@
         onmapstatus?.(currentMapStatus);
         currentContourStatus = nextDesign.showContours ? 'loading' : 'off';
         oncontourstatus?.(currentContourStatus);
+        currentTerrainOverlayStatus = nextDesign.showTerrainOverlay && nextDesign.terrainShading !== 0 ? 'loading' : 'off';
+        onterrainoverlaystatus?.(currentTerrainOverlayStatus);
         currentTerrainStatus = nextDesign.showTerrain3d ? 'loading' : 'off';
         terrainMaxHeight = 0;
+        terrainMaxRise = nextDesign.showTerrain3d ? getFrameTerrainMaxRiseMm(nextDesign.relief) : 0;
+        terrainRangeM = 0;
         terrainVertices = 0;
         typographyReady = false;
         onterrainstatus?.(currentTerrainStatus);
@@ -406,33 +424,39 @@
         let terrainOutcome: FrameTerrainStatus = nextDesign.showTerrain3d ? 'loading' : 'off';
         let pendingGroup: Three.Group | null = null;
         let terrainAttached = false;
+        let terrainAttribution: string | undefined;
         try {
             const layout = getFrameLayout(nextTrack, nextDesign.size, nextDesign.composition);
             if (nextDesign.showTerrain3d) {
                 try {
                     const grid = await loadFrameTerrainGrid(getFrameMapLayout(layout), { signal: controller.signal });
                     if (currentGeneration !== generation || destroyed || controller.signal.aborted) return;
-                    surface = createTerrainSurface(grid, layout, nextDesign.terrain3dStrength ?? 3);
+                    surface = createTerrainSurface(grid, layout, nextDesign.terrain3dStrength ?? 3, { maxRiseMm: terrainMaxRise });
+                    terrainAttribution = grid.attribution ?? FRAME_CONTOUR_ATTRIBUTION;
                     terrainOutcome = surface.flat ? 'empty' : 'ready';
                     terrainMaxHeight = surface.maxHeightMm;
+                    terrainRangeM = surface.rangeM;
                     terrainVertices = surface.geometry.getAttribute('position').count;
                 } catch (error) {
                     if (currentGeneration !== generation || destroyed || controller.signal.aborted) return;
                     // Missing DEM is recoverable independently from WebGL support.
                     currentTerrainStatus = 'unavailable';
                     terrainOutcome = 'unavailable';
+                    onterrainfailure?.(classifyFrameTerrainFailure(error));
                     onterrainstatus?.(currentTerrainStatus);
                 }
             }
             const glassTypography = !!surface;
             let attribution = '';
-            const poster = await renderFramePoster(nextTrack, surface ? { ...nextDesign, terrainShading: 0 } : nextDesign, {
+            const poster = await renderFramePoster(nextTrack, nextDesign, {
                 includeRoute: false,
                 includeTypography: !glassTypography,
                 pixelRatio: 7,
                 signal: controller.signal,
                 language: nextLanguage,
-                terrainAttribution: surface ? FRAME_CONTOUR_ATTRIBUTION : undefined,
+                onContourFailure: (failure) => { if (currentGeneration === generation && !controller.signal.aborted) oncontourfailure?.(failure); },
+                onTerrainOverlayFailure: (failure) => { if (currentGeneration === generation && !controller.signal.aborted) onterrainoverlayfailure?.(failure); },
+                terrainAttribution: surface ? terrainAttribution : undefined,
                 onAttribution: (value) => attribution = value,
                 onMapStatus: (status) => {
                     if (currentGeneration === generation && !destroyed && !controller.signal.aborted) {
@@ -440,10 +464,21 @@
                         onmapstatus?.(status);
                     }
                 },
+                onSatelliteDetails: (details) => {
+                    if (currentGeneration === generation && !destroyed && !controller.signal.aborted) {
+                        onsatellitedetails?.(details);
+                    }
+                },
                 onContourStatus: (status, intervalM) => {
                     if (currentGeneration === generation && !destroyed && !controller.signal.aborted) {
                         currentContourStatus = status;
                         oncontourstatus?.(status, intervalM);
+                    }
+                },
+                onTerrainOverlayStatus: (status) => {
+                    if (currentGeneration === generation && !destroyed && !controller.signal.aborted) {
+                        currentTerrainOverlayStatus = status;
+                        onterrainoverlaystatus?.(status);
                     }
                 },
             });
@@ -475,7 +510,7 @@
             lip.position.z = 24;
             const spacer = new THREE.Mesh(frameRing(layout.width + 0.6, layout.height + 0.6,
                 layout.width - 10, layout.height - 10, 19.7), spacerMaterial);
-            spacer.position.z = 2.3;
+            spacer.position.z = FRAME_PAPER_Z_MM;
             const backing = new THREE.Mesh(new THREE.BoxGeometry(layout.width + 1, layout.height + 1, 2),
                 new THREE.MeshStandardMaterial({ color: '#2a2826', roughness: 0.9 }));
             backing.position.z = 1;
@@ -485,7 +520,7 @@
             posterTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
             const posterMesh = new THREE.Mesh(surface?.geometry ?? new THREE.PlaneGeometry(layout.width, layout.height),
                 new THREE.MeshStandardMaterial({ map: posterTexture, roughness: 0.9 }));
-            posterMesh.position.z = 2.3;
+            posterMesh.position.z = FRAME_PAPER_Z_MM;
             posterMesh.receiveShadow = true;
             posterMesh.castShadow = !!surface;
             group.add(posterMesh);
@@ -508,17 +543,17 @@
             });
             for (const geometry of routeGeometries) {
                 const routeMesh = new THREE.Mesh(geometry, routeMaterial);
-                routeMesh.position.z = 2.38;
+                routeMesh.position.z = FRAME_ROUTE_Z_MM;
                 routeMesh.castShadow = true;
                 routeMesh.receiveShadow = true;
                 group.add(routeMesh);
             }
             if (!routeGeometries.length) routeMaterial.dispose();
 
-            const glass = new THREE.Mesh(new THREE.BoxGeometry(layout.width + 1, layout.height + 1, 2),
+            const glass = new THREE.Mesh(new THREE.BoxGeometry(layout.width + 1, layout.height + 1, FRAME_GLASS_THICKNESS_MM),
                 new THREE.MeshPhysicalMaterial({ color: '#ffffff', transparent: true, opacity: 0.06,
                     roughness: 0.04, metalness: 0, envMapIntensity: 0.6, depthWrite: false }));
-            glass.position.z = 23;
+            glass.position.z = FRAME_GLASS_CENTER_Z_MM;
             glass.renderOrder = 2;
             group.add(glass);
             if (typography) {
@@ -528,12 +563,12 @@
                 const lettering = new THREE.Mesh(new THREE.PlaneGeometry(layout.width, layout.height),
                     new THREE.MeshBasicMaterial({ map: typeTexture, transparent: true, alphaTest: 0.015,
                         depthWrite: false, toneMapped: false, shadowSide: THREE.DoubleSide }));
-                // The glass is 2 mm thick at Z=23; its front face is Z=24.
-                lettering.position.z = 24.08;
+                lettering.position.z = glassTypographyZ;
                 lettering.renderOrder = 3;
-                // The satellite contrast fades share this transparent layer.
+                // The text contrast fades share this transparent layer.
                 // Alpha-tested shadow maps would turn them into solid bands.
-                lettering.castShadow = !(nextDesign.showMap && !nextDesign.photoDataUrl && nextDesign.mapStyle === 'satellite');
+                lettering.castShadow = !(nextDesign.showMap || nextDesign.photoDataUrl || nextDesign.showContours ||
+                    (nextDesign.showTerrainOverlay && (nextDesign.terrainShading ?? 3) > 0));
                 group.add(lettering);
             }
             for (const object of [body, lip, spacer, backing]) {
@@ -723,6 +758,9 @@
         if (design.showContours && currentContourStatus !== 'ready' && currentContourStatus !== 'empty') {
             throw new Error('FRAME_CONTOURS_UNAVAILABLE');
         }
+        if (design.showTerrainOverlay && design.terrainShading !== 0 && currentTerrainOverlayStatus !== 'ready' && currentTerrainOverlayStatus !== 'empty') {
+            throw new Error('FRAME_TERRAIN_OVERLAY_UNAVAILABLE');
+        }
         if (!renderer || !scene || !camera || !product || loading || failed || !lastCanvas || !currentDesign) {
             throw new Error('preview-not-ready');
         }
@@ -785,7 +823,7 @@
     }
 </script>
 
-<div class="frame-preview" class:dark-preview={isDark} data-testid="frame-preview" data-camera-distance={cameraDistance.toFixed(3)} data-terrain3d={currentTerrainStatus} data-terrain3d-max-height={terrainMaxHeight} data-terrain3d-vertices={terrainVertices} data-typography-layer={typographyLayer} data-typography-z={typographyLayer === 'glass' ? '24.08' : '2.3'} data-typography-ready={typographyReady ? 'true' : 'false'} bind:this={container} aria-busy={loading}>
+<div class="frame-preview" class:dark-preview={isDark} data-testid="frame-preview" data-camera-distance={cameraDistance.toFixed(3)} data-terrain3d={currentTerrainStatus} data-terrain3d-max-height={terrainMaxHeight} data-terrain3d-max-rise={terrainMaxRise} data-terrain3d-range-m={terrainRangeM} data-terrain-overlay-status={currentTerrainOverlayStatus} data-terrain3d-vertices={terrainVertices} data-typography-layer={typographyLayer} data-typography-z={typographyLayer === 'glass' ? glassTypographyZ : FRAME_PAPER_Z_MM} data-typography-ready={typographyReady ? 'true' : 'false'} bind:this={container} aria-busy={loading}>
     {#if failed}
         <div class="preview-fallback" role="status">
             <span>{isChinese() ? '当前设备暂不支持三维预览' : '3D preview is unavailable on this device'}</span>

@@ -1,7 +1,7 @@
 import { getFrameTypographyLabels } from '$lib/i18n/route-frame-typography';
 import { drawFrameVectorMap } from './map';
 import { drawFrameSatelliteMap } from './satellite';
-import { drawFrameContours } from './contours';
+import { drawFrameContours, drawFrameTerrainLayer } from './contours';
 import { frameDistanceMeters, getFrameDisplayDurationSeconds, getFrameLayout, getPosterLayout } from './track';
 import { FRAME_POSTER_DEFAULT_LONG_EDGE, getFramePosterPixelDimensions, type FramePosterLayoutMetadata } from './canvas';
 import { getFrameTheme } from './themes';
@@ -106,7 +106,10 @@ async function drawPhotoBackground(context: CanvasRenderingContext2D, layout: Fr
     context.globalAlpha = Math.min(100, Math.max(0, Number.isFinite(opacity) ? opacity : 50)) / 100;
     context.drawImage(adjusted, (layout.width - adjusted.width * zoom) / 2, (layout.height - adjusted.height * zoom) / 2, adjusted.width * zoom, adjusted.height * zoom);
     context.restore();
-    // The split composition adds its local sidebar/chart contrast after contours.
+}
+
+function drawPhotoTextBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette): void {
+    // Wide compositions use a single shared sidebar/chart wash.
     if (layout.poster?.mode === 'split') return;
     const scale = layout.width / 210;
     const strength = textMaskOpacity(design);
@@ -273,15 +276,15 @@ export function getFrameMapLayout(layout: FrameLayout): FrameLayout {
     };
 }
 
-/** Keep the map full-width, with local paper washes behind the heading and data. */
-function drawVectorMapTextBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette): void {
+/** Local paper washes shared by maps and terrain, above all background layers. */
+function drawMapTextBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette, opacity = 1): void {
     // Wide posters already protect the sidebar, heading and chart together.
     if (layout.poster?.mode === 'split') return;
     const scale = layout.poster?.scale ?? layout.width / 210;
     const [red, green, blue] = rgb(palette.paper);
     const topEnd = layout.poster?.fadeTopEnd ?? 76 * scale;
     const bottomStart = layout.poster?.fadeBottomStart ?? (design.showStats ? 198 * scale : layout.height - 28 * scale);
-    const strength = textMaskOpacity(design);
+    const strength = textMaskOpacity(design) * opacity;
     const shade = (y: number, height: number, stops: Array<[number, number]>) => {
         const gradient = context.createLinearGradient(0, y, 0, y + height);
         for (const [offset, opacity] of stops) gradient.addColorStop(offset, `rgba(${red},${green},${blue},${opacity * strength})`);
@@ -313,12 +316,13 @@ async function drawMap(context: CanvasRenderingContext2D, layout: FrameLayout, r
         : await drawFrameVectorMap(mapContext, getFrameMapLayout(layout), design.theme, { signal: options.signal, mapContrast: design.mapContrast, onStatus: options.onMapStatus });
     throwIfAborted(options.signal);
     if (result.status !== 'ready') return '';
-    // Rear terrain textures stay complete; their text backgrounds belong to the glass.
-    if (!satellite && options.includeTypography !== false) drawVectorMapTextBackground(mapContext, layout, design, palette);
     context.save();
     context.globalAlpha = satellite ? satelliteOpacity(design) : palette.mapOpacity;
     context.drawImage(layer, 0, 0, layout.width, layout.height);
     context.restore();
+    if (satellite && 'provider' in result && result.provider) {
+        options.onSatelliteDetails?.({ provider: result.provider, zoom: result.zoom });
+    }
     return result.attribution;
 }
 
@@ -368,6 +372,24 @@ function drawSplitContrast(context: CanvasRenderingContext2D, layout: FrameLayou
     context.fillStyle = paint(context, 0, poster.fadeBottomStart, 0, layout.height, [[0, 0], [0.35, 0.9], [1, 0.98]]);
     context.fillRect(0, poster.fadeBottomStart, layout.width, layout.height - poster.fadeBottomStart);
     context.restore();
+}
+
+/** Paint once after the complete background, or on the separate front glass. */
+function drawTextBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette): void {
+    if (layout.poster?.mode === 'split') {
+        drawSplitContrast(context, layout, design, palette);
+        return;
+    }
+    if (design.photoDataUrl) {
+        drawPhotoTextBackground(context, layout, design, palette);
+        return;
+    }
+    const terrainVisible = design.showTerrainOverlay && (design.terrainShading ?? 3) > 0;
+    if (terrainVisible || design.showContours) {
+        drawMapTextBackground(context, layout, design, palette);
+    } else if (design.showMap) {
+        drawMapTextBackground(context, layout, design, palette, hasSatelliteBackground(design) ? satelliteOpacity(design) : 1);
+    }
 }
 
 function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, palette: FramePalette, scale: number, composition: FrameComposition, poster?: FramePosterLayoutMetadata, language?: 'zh' | 'en'): void {
@@ -536,21 +558,6 @@ function drawTypography(
 ): void {
     const scale = layout.poster?.scale ?? layout.width / 210;
     const labels = getFrameTypographyLabels(language);
-    if (layout.poster?.mode !== 'split' && hasSatelliteBackground(design) && satelliteOpacity(design) > 0) {
-        // These translucent fades belong to the text layer. In a terrain frame
-        // they sit on the glass, leaving the full rear satellite texture intact.
-        const [red, green, blue] = rgb(palette.paper);
-        const strength = satelliteOpacity(design) * textMaskOpacity(design);
-        const shade = (y: number, height: number, stops: Array<[number, number]>) => {
-            const gradient = context.createLinearGradient(0, y, 0, y + height);
-            for (const [offset, alpha] of stops) gradient.addColorStop(offset, `rgba(${red},${green},${blue},${alpha * strength})`);
-            context.fillStyle = gradient;
-            context.fillRect(0, y, layout.width, height);
-        };
-        shade(0, layout.poster?.fadeTopEnd ?? 76 * scale, [[0, 0.94], [0.65, 0.88], [1, 0]]);
-        const footerStart = layout.poster?.fadeBottomStart ?? (design.showStats ? 198 : 269) * scale;
-        shade(footerStart, layout.height - footerStart, [[0, 0], [0.3, 0.9], [1, 0.98]]);
-    }
     drawHeading(context, track, design, palette, scale, layout);
     if (design.showStats) {
         drawElevation(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language);
@@ -590,7 +597,7 @@ export async function renderFrameTypography(track: FrameTrack, design: FrameDesi
     if (!context) throw new Error('FRAME_CANVAS_UNAVAILABLE');
     context.scale(ratio, ratio);
     const palette = getFramePalette(design.theme);
-    if (design.showMap && !design.photoDataUrl && design.mapStyle !== 'satellite') drawVectorMapTextBackground(context, layout, design, palette);
+    drawTextBackground(context, layout, design, palette);
     drawTypography(context, track, design, layout, palette, options.attribution ?? '', options.language);
     throwIfAborted(options.signal);
     return canvas;
@@ -622,16 +629,29 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
     let attribution = await drawMap(context, layout, ratio, design, palette, options);
     if (options.terrainAttribution) attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(options.language).terrainAttribution}: ${options.terrainAttribution}`;
     throwIfAborted(options.signal);
+    let overlayAttribution = '';
+    if (design.showTerrainOverlay) {
+        const terrain = await drawFrameTerrainLayer(context, getFrameMapLayout(layout), design.theme, {
+            signal: options.signal, onStatus: options.onTerrainOverlayStatus, onFailure: options.onTerrainOverlayFailure, terrainShading: design.terrainShading ?? 3,
+            terrainStyle: design.terrainStyle ?? 'hillshade', contourDensity: design.contourDensity ?? 3,
+        });
+        overlayAttribution = terrain.attribution;
+        if (overlayAttribution) attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(options.language).terrainAttribution}: ${overlayAttribution}`;
+    } else options.onTerrainOverlayStatus?.('off');
+    throwIfAborted(options.signal);
     if (design.showContours) {
         const contours = await drawFrameContours(context, getFrameMapLayout(layout), design.theme, design.contourDensity ?? 3, {
-            signal: options.signal, onStatus: options.onContourStatus, terrainShading: design.terrainShading ?? 3,
+            signal: options.signal, onStatus: options.onContourStatus, onFailure: options.onContourFailure,
+            // Old saved designs can retain their combined contour-and-shade
+            // rendering; the editor controls the new independent layers.
+            terrainShading: design.showTerrainOverlay === undefined ? design.terrainShading ?? 3 : 0,
         });
-        if (contours.attribution) attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(options.language).contourAttribution}: ${contours.attribution}`;
+        if (contours.attribution && contours.attribution !== overlayAttribution) attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(options.language).contourAttribution}: ${contours.attribution}`;
     } else options.onContourStatus?.('off');
     throwIfAborted(options.signal);
     options.onAttribution?.(attribution);
     throwIfAborted(options.signal);
-    if (options.includeTypography !== false) drawSplitContrast(context, layout, design, palette);
+    if (options.includeTypography !== false) drawTextBackground(context, layout, design, palette);
     if (options.includeRoute !== false) {
         context.save(); context.beginPath();
         // Keep round caps and thick outlines beyond the fit box, as in the 3D mesh.
@@ -662,14 +682,17 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
 export async function createFramePosterImage(track: FrameTrack, design: FrameDesign, language: 'zh' | 'en' = 'zh', outputLongEdge = FRAME_POSTER_DEFAULT_LONG_EDGE): Promise<{ blob: Blob; fileName: string }> {
     let mapReady = false;
     let contoursReady = !design.showContours;
+    let terrainOverlayReady = !design.showTerrainOverlay || design.terrainShading === 0;
     const canvas = await renderFramePoster(track, design, {
         pixelRatio: 300 / 25.4, language,
         outputLongEdge: design.posterRatio ? outputLongEdge : undefined,
         onMapStatus: (status) => { mapReady = status === 'ready'; },
         onContourStatus: (status) => { contoursReady = status === 'ready' || status === 'empty' || (!design.showContours && status === 'off'); },
+        onTerrainOverlayStatus: (status) => { terrainOverlayReady = status === 'ready' || status === 'empty' || ((!design.showTerrainOverlay || design.terrainShading === 0) && status === 'off'); },
     });
     if (design.showMap && !design.photoDataUrl && !mapReady) throw new Error('FRAME_MAP_UNAVAILABLE');
     if (!contoursReady) throw new Error('FRAME_CONTOURS_UNAVAILABLE');
+    if (!terrainOverlayReady) throw new Error('FRAME_TERRAIN_OVERLAY_UNAVAILABLE');
     const rawBlob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error('FRAME_EXPORT_FAILED')), 'image/png'));
     const blob = await setFramePngResolution(rawBlob);
     const format = design.posterRatio?.replace(':', 'x') ?? design.size;

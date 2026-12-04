@@ -24,18 +24,19 @@
     import PosterPreview from '$lib/components/route-frame/poster-preview.svelte';
     import CreatorDialogs from '$lib/components/route-frame/creator-dialogs.svelte';
     import SaveImageDialog from '$lib/components/route-frame/save-image-dialog.svelte';
-    import { createSampleTrack, getFrameDisplayDurationSeconds } from '$lib/route-frame/track';
+    import { createSampleTrack, getFrameDisplayDurationSeconds, getFrameLayout } from '$lib/route-frame/track';
     import { readFrameTrackFile } from '$lib/route-frame/track-file';
     import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
     import { prepareFrameTrack } from '$lib/route-frame/prepare';
     import { simplifyFrameDisplayTrack } from '$lib/route-frame/display';
     import { resolveFrameElevation } from '$lib/route-frame/terrain';
+    import { resetFrameTerrainFailures } from '$lib/route-frame/contours';
     import { formatFrameJourneySubtitle, getFrameJourneyAnchor, getFrameJourneyDates, type FrameJourneyLocation } from '$lib/route-frame/journey';
     import { createFramePosterImage, downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
     import { FRAME_POSTER_PRESETS, FRAME_POSTER_DEFAULT_LONG_EDGE, FRAME_POSTER_MIN_LONG_EDGE, FRAME_POSTER_MAX_LONG_EDGE, getFramePosterPixelDimensions } from '$lib/route-frame/canvas';
     import { CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, getFrameTheme } from '$lib/route-frame/themes';
     import { localePreferenceCookie } from '$lib/i18n/preference';
-    import type { FramePosterRatio, FrameContourStatus, FrameDesign, FrameFinish, FrameMapStyleMode, FrameTerrainStatus, FrameTheme, FrameView } from '$lib/route-frame/types';
+    import type { FramePosterRatio, FrameContourStatus, FrameDesign, FrameFinish, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameView } from '$lib/route-frame/types';
 
     let track = $state(createSampleTrack());
     let trackFileInput = $state<HTMLInputElement | null>(null);
@@ -71,7 +72,7 @@
         theme: 'midnight', composition: 'classic', finish: 'black', size: 'A4',
         relief: 1, routeWidth: 1.6, showStats: true,
         showMap: true, mapStyle: 'vector', mapContrast: 50, satelliteOpacity: 85,
-        showContours: false, contourDensity: 3, terrainShading: 3,
+        showContours: false, contourDensity: 3, showTerrainOverlay: false, terrainStyle: 'hillshade', terrainShading: 3,
         showTerrain3d: false, terrain3dStrength: 3, photoDataUrl: null,
         photoSaturation: 50, photoOpacity: 50, maskOpacity: 100,
     });
@@ -124,15 +125,21 @@
     });
     type MapStatus = 'loading' | 'ready' | 'unavailable' | 'off';
     let mapStatus = $state<MapStatus>('loading');
+    let satelliteDetails = $state<FrameSatelliteDetails | undefined>();
     let contourStatus = $state<FrameContourStatus>('off');
+    let terrainOverlayStatus = $state<FrameTerrainStatus>('off');
     let terrainStatus = $state<FrameTerrainStatus>('off');
+    let contourFailure = $state<FrameTerrainFailure>();
+    let terrainOverlayFailure = $state<FrameTerrainFailure>();
+    let terrainFailure = $state<FrameTerrainFailure>();
     let contourIntervalM = $state<number | undefined>();
     let mapRevision = $state(0);
     const mapReady = $derived(!design.showMap || !!design.photoDataUrl || (['ready'] as MapStatus[]).includes(mapStatus));
     const contoursReady = $derived(!design.showContours || contourStatus === 'ready' || contourStatus === 'empty');
+    const terrainOverlayReady = $derived(!design.showTerrainOverlay || design.terrainShading === 0 || terrainOverlayStatus === 'ready' || terrainOverlayStatus === 'empty');
     const terrainReady = $derived(outputMode !== 'frame' || webglUnavailable || !design.showTerrain3d || terrainStatus === 'ready' || terrainStatus === 'empty');
-    const previewReady = $derived(outputMode === 'poster' || webglUnavailable ? posterReady : sceneReady && terrainReady);
-    const previewFailed = $derived((posterPreviewError && (outputMode === 'poster' || webglUnavailable)) || (outputMode === 'frame' && !webglUnavailable && terrainStatus === 'unavailable'));
+    const previewReady = $derived(outputMode === 'poster' || webglUnavailable ? posterReady : sceneReady && terrainReady && terrainOverlayReady);
+    const previewFailed = $derived((posterPreviewError && (outputMode === 'poster' || webglUnavailable)) || (design.showMap && !design.photoDataUrl && mapStatus === 'unavailable') || (design.showContours && contourStatus === 'unavailable') || (design.showTerrainOverlay && terrainOverlayStatus === 'unavailable') || (outputMode === 'frame' && !webglUnavailable && terrainStatus === 'unavailable'));
     const previewLoading = $derived(importing || photoImporting || (!previewReady && !previewFailed));
     const previewLoadingLabel = $derived.by(() => {
         if (importing) return linkFetching ? 'route-frame-link-fetching' : elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing';
@@ -140,9 +147,10 @@
         if (outputMode === 'frame' && !webglUnavailable && design.showTerrain3d && terrainStatus === 'loading') return 'route-frame-terrain3d-loading';
         if (design.showMap && !design.photoDataUrl && mapStatus === 'loading') return design.mapStyle === 'satellite' ? 'route-frame-satellite-loading' : 'route-frame-map-loading';
         if (design.showContours && contourStatus === 'loading') return 'route-frame-contours-loading';
+        if (design.showTerrainOverlay && terrainOverlayStatus === 'loading') return 'route-frame-terrain-overlay-loading';
         return 'route-frame-updating';
     });
-    const posterExportDisabled = $derived(!posterReady || !mapReady || !contoursReady || exportState !== 'idle' || importing || photoImporting);
+    const posterExportDisabled = $derived(!posterReady || !mapReady || !contoursReady || !terrainOverlayReady || exportState !== 'idle' || importing || photoImporting);
     let dragActive = $state(false);
     let importGeneration = 0;
     let photoGeneration = 0;
@@ -165,6 +173,8 @@
     }
     const finishes: FrameFinish[] = ['black', 'oak', 'white'];
     const mapStyles = ['vector', 'satellite'] as const;
+    const terrainStyles = ['hillshade', 'layered'] as const;
+    const satelliteEnabled = false;
     const views: FrameView[] = ['front', 'perspective', 'side'];
 
     function resetCanvasView() {
@@ -183,6 +193,7 @@
         const currentTrack = track;
         const currentDesign = { ...flatDesign };
         const currentLanguage = language;
+        const currentPreviewLongEdge = outputMode === 'poster' ? posterLongEdge : FRAME_POSTER_DEFAULT_LONG_EDGE;
         // The same flat renderer is used by the default mode and the WebGL fallback.
         void mapRevision;
         const controller = new AbortController();
@@ -190,11 +201,22 @@
             posterReady = false;
             posterPreviewError = false;
             mapStatus = currentDesign.showMap && !currentDesign.photoDataUrl ? 'loading' : 'off';
+            satelliteDetails = undefined;
             contourStatus = currentDesign.showContours ? 'loading' : 'off';
+            terrainOverlayStatus = currentDesign.showTerrainOverlay ? 'loading' : 'off';
+            contourFailure = undefined;
+            terrainOverlayFailure = undefined;
             contourIntervalM = undefined;
+            const frameLayout = getFrameLayout(currentTrack, currentDesign.size, currentDesign.composition ?? 'classic');
             void renderFramePoster(currentTrack, currentDesign, {
-                pixelRatio: 3, language: currentLanguage, signal: controller.signal,
+                outputLongEdge: currentDesign.posterRatio ? currentPreviewLongEdge : undefined,
+                pixelRatio: currentPreviewLongEdge / Math.max(frameLayout.width, frameLayout.height),
+                language: currentLanguage, signal: controller.signal,
                 onMapStatus: (status) => { if (!controller.signal.aborted) mapStatus = status; },
+                onSatelliteDetails: (details) => { if (!controller.signal.aborted) satelliteDetails = details; },
+                onTerrainOverlayStatus: (status) => { if (!controller.signal.aborted) terrainOverlayStatus = status; },
+                onTerrainOverlayFailure: (failure) => { if (!controller.signal.aborted) terrainOverlayFailure = failure; },
+                onContourFailure: (failure) => { if (!controller.signal.aborted) contourFailure = failure; },
                 onContourStatus: (status, intervalM) => {
                     if (!controller.signal.aborted) { contourStatus = status; contourIntervalM = intervalM; }
                 },
@@ -218,15 +240,18 @@
         exportNotice = null;
         mapStatus = 'loading';
         contourStatus = design.showContours ? 'loading' : 'off';
+        terrainOverlayStatus = design.showTerrainOverlay ? 'loading' : 'off';
         contourIntervalM = undefined;
         terrainStatus = next === 'frame' && design.showTerrain3d ? 'loading' : 'off';
     }
 
     function retryPreview() {
+        resetFrameTerrainFailures();
         sceneReady = false;
         posterReady = false;
         mapStatus = 'loading';
         contourStatus = design.showContours ? 'loading' : 'off';
+        terrainOverlayStatus = design.showTerrainOverlay ? 'loading' : 'off';
         contourIntervalM = undefined;
         terrainStatus = outputMode === 'frame' && design.showTerrain3d ? 'loading' : 'off';
         mapRevision++;
@@ -336,13 +361,32 @@
         if (density === design.contourDensity) return;
         design.contourDensity = density;
         invalidateContours();
+        if (design.showTerrainOverlay && design.terrainStyle === 'layered') invalidateTerrainOverlay();
+    }
+
+    function changeTerrainStyle(style: FrameTerrainStyle) {
+        if (exportState !== 'idle' || style === (design.terrainStyle ?? 'hillshade')) return;
+        design.terrainStyle = style;
+        invalidateTerrainOverlay();
     }
 
     function changeTerrainShading(value: number) {
         const strength = Math.min(5, Math.max(0, Math.round(Number.isFinite(value) ? value : 3)));
         if (strength === (design.terrainShading ?? 3)) return;
         design.terrainShading = strength;
-        invalidateContours();
+        invalidateTerrainOverlay();
+    }
+
+    function changeTerrainOverlay(enabled: boolean) {
+        design.showTerrainOverlay = enabled;
+        invalidateTerrainOverlay();
+    }
+
+    function invalidateTerrainOverlay() {
+        sceneReady = false;
+        posterReady = false;
+        exportNotice = null;
+        terrainOverlayStatus = design.showTerrainOverlay ? 'loading' : 'off';
     }
 
     function invalidateContours() {
@@ -524,7 +568,7 @@
     }
 
     async function exportImage(event: MouseEvent) {
-        if (outputMode !== 'poster' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || importing || photoImporting) return;
+        if (outputMode !== 'poster' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || !terrainOverlayReady || importing || photoImporting) return;
         exportReturnFocus = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
         exportState = 'poster';
         exportNotice = null;
@@ -804,15 +848,20 @@
                             <Accordion.Content class="section-content">
                                 <div class="toggle-row"><Label for="map-toggle">{$_('route-frame-map')}</Label><Switch id="map-toggle" data-testid="map-toggle" checked={design.showMap} onCheckedChange={changeMap} disabled={!!design.photoDataUrl || exportState !== 'idle'} /></div>
                                 {#if design.showMap}
+                                    {#if satelliteEnabled}
                                     <div class="map-style-options" role="group" aria-label={$_('route-frame-map-style')}>
                                         {#each mapStyles as style}<Button variant={(design.mapStyle ?? 'vector') === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`map-style-${style}`} aria-pressed={(design.mapStyle ?? 'vector') === style} onclick={() => changeMapStyle(style)} disabled={!!design.photoDataUrl || exportState !== 'idle'}>{$_(`route-frame-map-style-${style}`)}</Button>{/each}
                                     </div>
-                                    {#if design.mapStyle === 'satellite'}
+                                    {/if}
+                                    {#if satelliteEnabled && design.mapStyle === 'satellite'}
                                         <div class="satellite-controls sub-controls">
                                             <div class="range-label"><Label for="satellite-opacity">{$_('route-frame-satellite-opacity')}</Label><output for="satellite-opacity">{design.satelliteOpacity ?? 85}%</output></div>
                                             <Slider type="single" min={0} max={100} step={5} value={design.satelliteOpacity ?? 85} onValueChange={changeSatelliteOpacity} disabled={!!design.photoDataUrl || exportState !== 'idle'} thumbProps={{ 'id': "satellite-opacity", 'data-testid': "satellite-opacity", 'aria-label': $_('route-frame-satellite-opacity'), 'aria-valuetext': $_('route-frame-satellite-opacity-value', { values: { value: design.satelliteOpacity ?? 85 } }) }} />
                                             <div class="range-captions"><span>{$_('route-frame-satellite-subtle')}</span><span>{$_('route-frame-satellite-natural')}</span></div>
                                             <p class="microcopy">{$_(design.photoDataUrl ? 'route-frame-satellite-photo-note' : 'route-frame-satellite-note')}</p>
+                                            {#if mapStatus === 'ready' && satelliteDetails && !design.photoDataUrl}
+                                                <p class="microcopy" data-testid="satellite-source" role="status">{$_(`route-frame-satellite-source-${satelliteDetails.provider}`)}</p>
+                                            {/if}
                                         </div>
                                     {:else}
                                         <div class="map-contrast-controls sub-controls">
@@ -823,18 +872,35 @@
                                     {/if}
                                 {/if}
                                 <Separator class="control-separator" />
+                                <div class="toggle-row"><Label for="terrain-overlay-toggle">{$_('route-frame-terrain-overlay')}</Label><Switch id="terrain-overlay-toggle" data-testid="terrain-overlay-toggle" checked={design.showTerrainOverlay ?? false} onCheckedChange={changeTerrainOverlay} disabled={exportState !== 'idle'} /></div>
+                                {#if design.showTerrainOverlay}
+                                    <div class="terrain-overlay-controls sub-controls">
+                                        <div class="map-style-options" role="group" aria-label={$_('route-frame-terrain-style')}>
+                                            {#each terrainStyles as style}
+                                                <Button variant={(design.terrainStyle ?? 'hillshade') === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`terrain-style-${style}`} aria-pressed={(design.terrainStyle ?? 'hillshade') === style} onclick={() => changeTerrainStyle(style)} disabled={exportState !== 'idle'}>{$_(`route-frame-terrain-style-${style}`)}</Button>
+                                            {/each}
+                                        </div>
+                                        {#if design.terrainStyle === 'layered'}
+                                            <div class="range-label"><Label for="terrain-layer-density">{$_('route-frame-terrain-layer-density')}</Label><output for="terrain-layer-density">{design.contourDensity ?? 3} / 5</output></div>
+                                            <Slider type="single" min={1} max={5} step={1} value={design.contourDensity ?? 3} onValueChange={changeContourDensity} disabled={exportState !== 'idle'} thumbProps={{ 'id': 'terrain-layer-density', 'data-testid': 'terrain-layer-density', 'aria-label': $_('route-frame-terrain-layer-density'), 'aria-valuetext': $_('route-frame-terrain-layer-density-value', { values: { value: design.contourDensity ?? 3 } }) }} />
+                                            <div class="range-captions"><span>{$_('route-frame-contour-sparse')}</span><span>{$_('route-frame-contour-dense')}</span></div>
+                                        {/if}
+                                        <div class="range-label"><Label for="terrain-shading">{$_('route-frame-terrain-shading')}</Label><output for="terrain-shading">{#if (design.terrainShading ?? 3) === 0}{$_('route-frame-terrain-shading-off')}{:else}{design.terrainShading ?? 3} / 5{/if}</output></div>
+                                        <Slider type="single" min={0} max={5} step={1} value={design.terrainShading ?? 3} onValueChange={changeTerrainShading} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain-shading", 'data-testid': "terrain-shading", 'aria-label': $_('route-frame-terrain-shading'), 'aria-valuetext': (design.terrainShading ?? 3) === 0 ? $_('route-frame-terrain-shading-off-value') : $_('route-frame-terrain-shading-value', { values: { value: design.terrainShading ?? 3 } }) }} />
+                                        <div class="range-captions"><span>{$_('route-frame-terrain-shading-off')}</span><span>{$_('route-frame-terrain-shading-strong')}</span></div>
+                                        <p class="microcopy">{$_(design.terrainStyle === 'layered' ? 'route-frame-terrain-layered-note' : 'route-frame-terrain-overlay-note')}</p>
+                                        <p class="contour-status" class:contour-warning={terrainOverlayStatus === 'unavailable'} data-testid="terrain-overlay-status" data-state={terrainOverlayStatus} data-error={terrainOverlayStatus === 'unavailable' ? terrainOverlayFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-terrain-overlay-${terrainOverlayStatus}`)}{#if terrainOverlayStatus === 'unavailable' && terrainOverlayFailure} · {$_(`route-frame-terrain-error-${terrainOverlayFailure}`)}{/if}</span>{#if terrainOverlayStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain-overlay" onclick={retryPreview}>{$_('route-frame-terrain-overlay-retry')}</Button>{/if}</p>
+                                        {#if outputMode === 'frame' && design.showTerrain3d && !webglUnavailable}<p class="microcopy">{$_('route-frame-terrain3d-lighting')}</p>{/if}
+                                    </div>
+                                {/if}
+                                <Separator class="control-separator" />
                                 <div class="toggle-row"><Label for="contour-toggle">{$_('route-frame-contours')}</Label><Switch id="contour-toggle" data-testid="contour-toggle" checked={design.showContours ?? false} onCheckedChange={changeContours} disabled={exportState !== 'idle'} /></div>
                                 {#if design.showContours}
                                     <div class="contour-controls sub-controls">
                                         <div class="range-label"><Label for="contour-density">{$_('route-frame-contour-density')}</Label><output for="contour-density">{design.contourDensity ?? 3} / 5</output></div>
                                         <Slider type="single" min={1} max={5} step={1} value={design.contourDensity ?? 3} onValueChange={changeContourDensity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "contour-density", 'data-testid': "contour-density", 'aria-label': $_('route-frame-contour-density'), 'aria-valuetext': $_('route-frame-contour-density-value', { values: { value: design.contourDensity ?? 3 } }) }} />
                                         <div class="range-captions"><span>{$_('route-frame-contour-sparse')}</span><span>{$_('route-frame-contour-dense')}</span></div>
-                                        {#if outputMode !== 'frame' || !design.showTerrain3d || webglUnavailable}
-                                            <div class="range-label"><Label for="terrain-shading">{$_('route-frame-terrain-shading')}</Label><output for="terrain-shading">{#if (design.terrainShading ?? 3) === 0}{$_('route-frame-terrain-shading-off')}{:else}{design.terrainShading ?? 3} / 5{/if}</output></div>
-                                            <Slider type="single" min={0} max={5} step={1} value={design.terrainShading ?? 3} onValueChange={changeTerrainShading} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain-shading", 'data-testid': "terrain-shading", 'aria-label': $_('route-frame-terrain-shading'), 'aria-valuetext': (design.terrainShading ?? 3) === 0 ? $_('route-frame-terrain-shading-off-value') : $_('route-frame-terrain-shading-value', { values: { value: design.terrainShading ?? 3 } }) }} />
-                                            <div class="range-captions"><span>{$_('route-frame-terrain-shading-off')}</span><span>{$_('route-frame-terrain-shading-strong')}</span></div>
-                                        {:else}<p class="microcopy">{$_('route-frame-terrain3d-lighting')}</p>{/if}
-                                        <p class="contour-status" class:contour-warning={contourStatus === 'unavailable'} data-testid="contour-status" data-state={contourStatus} role="status" aria-live="polite"><span>{$_(`route-frame-contours-${contourStatus}`)}{#if contourStatus === 'ready' && contourIntervalM !== undefined} · {$_('route-frame-contour-interval', { values: { interval: contourIntervalM } })}{/if}</span>{#if contourStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-contours" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
+                                        <p class="contour-status" class:contour-warning={contourStatus === 'unavailable'} data-testid="contour-status" data-state={contourStatus} data-error={contourStatus === 'unavailable' ? contourFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-contours-${contourStatus}`)}{#if contourStatus === 'unavailable' && contourFailure} · {$_(`route-frame-terrain-error-${contourFailure}`)}{/if}{#if contourStatus === 'ready' && contourIntervalM !== undefined} · {$_('route-frame-contour-interval', { values: { interval: contourIntervalM } })}{/if}</span>{#if contourStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-contours" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
                                     </div>
                                 {/if}
                                 <Separator class="control-separator" />
@@ -911,7 +977,7 @@
                                                 <Slider type="single" min={1} max={5} step={1} value={design.terrain3dStrength ?? 3} onValueChange={changeTerrain3dStrength} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain3d-strength", 'data-testid': "terrain3d-strength", 'aria-label': $_('route-frame-terrain3d-strength'), 'aria-valuetext': $_('route-frame-terrain3d-strength-value', { values: { value: design.terrain3dStrength ?? 3 } }) }} />
                                                 <div class="range-captions"><span>{$_('route-frame-subtle')}</span><span>{$_('route-frame-bold')}</span></div>
                                                 <p class="microcopy">{$_('route-frame-terrain3d-note')}</p>
-                                                <p class="contour-status" class:contour-warning={terrainStatus === 'unavailable'} data-testid="terrain3d-status" data-state={terrainStatus} role="status" aria-live="polite"><span>{$_(`route-frame-terrain3d-${terrainStatus}`)}</span>{#if terrainStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain3d" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
+                                                <p class="contour-status" class:contour-warning={terrainStatus === 'unavailable'} data-testid="terrain3d-status" data-state={terrainStatus} data-error={terrainStatus === 'unavailable' ? terrainFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-terrain3d-${terrainStatus}`)}{#if terrainStatus === 'unavailable' && terrainFailure} · {$_(`route-frame-terrain-error-${terrainFailure}`)}{/if}</span>{#if terrainStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain3d" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
                                             </div>
                                         {/if}
                                     {/if}
@@ -935,7 +1001,7 @@
 {/snippet}
 
 <BitsConfig defaultPortalTo="#route-frame-portals">
-<div class="studio route-frame-ui" data-testid="route-frame-studio" data-output-mode={outputMode} data-poster-ratio={posterRatio} data-ready={previewReady ? 'true' : 'false'} data-webgl={webglUnavailable ? 'unavailable' : 'available'} data-map-style={design.mapStyle ?? 'vector'} data-map-status={mapStatus} data-contour-status={contourStatus} data-terrain3d-status={terrainStatus} data-theme={design.theme}>
+<div class="studio route-frame-ui" data-testid="route-frame-studio" data-output-mode={outputMode} data-poster-ratio={posterRatio} data-ready={previewReady ? 'true' : 'false'} data-webgl={webglUnavailable ? 'unavailable' : 'available'} data-map-style={design.mapStyle ?? 'vector'} data-map-status={mapStatus} data-map-provider={mapStatus === 'ready' && design.showMap && design.mapStyle === 'satellite' && !design.photoDataUrl ? satelliteDetails?.provider : undefined} data-contour-status={contourStatus} data-terrain-overlay-status={terrainOverlayStatus} data-terrain3d-status={terrainStatus} data-theme={design.theme}>
     <div class="workspace">
         {#if !isMobile.current}
         <aside class="editor" aria-label={$_('route-frame-editor')}>
@@ -982,7 +1048,7 @@
                 {/if}
                 <div class="scene-wrap" data-testid="preview-canvas" aria-busy={previewLoading}>
                     {#if outputMode === 'frame' && !webglUnavailable}
-                        {#key mapRevision}<FramePreview bind:this={preview} {track} {design} {view} {language} onready={(ready) => sceneReady = ready} onerror={() => { webglUnavailable = true; sceneReady = false; terrainStatus = 'off'; }} onmapstatus={(status) => mapStatus = status} oncontourstatus={(status, intervalM) => { contourStatus = status; contourIntervalM = intervalM; }} onterrainstatus={(status) => terrainStatus = status} />{/key}
+                        {#key mapRevision}<FramePreview bind:this={preview} {track} {design} {view} {language} onready={(ready) => sceneReady = ready} onerror={() => { webglUnavailable = true; sceneReady = false; terrainStatus = 'off'; }} onmapstatus={(status) => { mapStatus = status; if (status !== 'ready') satelliteDetails = undefined; }} onsatellitedetails={(details) => satelliteDetails = details} oncontourstatus={(status, intervalM) => { contourStatus = status; contourIntervalM = intervalM; if (status !== 'unavailable') contourFailure = undefined; }} onterrainstatus={(status) => { terrainStatus = status; if (status !== 'unavailable') terrainFailure = undefined; }} onterrainoverlaystatus={(status) => { terrainOverlayStatus = status; if (status !== 'unavailable') terrainOverlayFailure = undefined; }} oncontourfailure={(failure) => contourFailure = failure} onterrainfailure={(failure) => terrainFailure = failure} onterrainoverlayfailure={(failure) => terrainOverlayFailure = failure} />{/key}
                     {:else}
                         <PosterPreview bind:this={posterPreview} src={fallbackImage} alt={$_('route-frame-poster-alt')} updating={previewLoading} {language} />
                         {#if posterPreviewError}<div class="preview-error" role="alert"><p>{$_('route-frame-preview-error')}</p><Button variant="outline" onclick={retryPreview}>{$_('route-frame-preview-retry')}</Button></div>{/if}

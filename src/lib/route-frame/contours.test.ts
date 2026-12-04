@@ -10,6 +10,7 @@ import { createSampleTrack, getFrameLayout } from './track';
 import type { FrameLayout } from './types';
 
 vi.mock('./hillshade', () => ({ drawFrameTerrainShade: vi.fn() }));
+vi.mock('$env/dynamic/public', () => ({ env: {} }));
 
 const world = { left: 0.2, right: 0.21, top: 0.3, bottom: 0.31 };
 const grid = (width: number, height: number, sample: (x: number, y: number) => number): FrameContourGrid => ({
@@ -220,7 +221,12 @@ describe('contour terrain coverage and data use', () => {
         expect(result).toEqual({ status: 'unavailable', intervalM: 0, attribution: '' });
         expect(status.mock.calls.map(call => call[0])).toEqual(['loading', 'unavailable']);
         expect(ctx.stroke).not.toHaveBeenCalled();
-        expect(fetcher.mock.calls.length).toBeLessThanOrEqual(6);
+        // Both the configured request and the smaller recovery batch retry at
+        // most once. Permanent failure must still stop without a request loop.
+        expect(fetcher.mock.calls.length).toBeLessThanOrEqual(26);
+        for (const [url] of fetcher.mock.calls) {
+            expect(fetcher.mock.calls.filter(([other]) => String(other) === String(url)).length).toBeLessThanOrEqual(2);
+        }
     });
 
     it('propagates cancellation before or during requests without publishing stale output', async () => {

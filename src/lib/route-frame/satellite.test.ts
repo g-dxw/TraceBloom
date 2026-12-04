@@ -35,6 +35,19 @@ function singleTile(index = 0): FrameLayout {
     return worldLayout((x + 0.1) / 256, (y + 0.1) / 256, (x + 0.9) / 256, (y + 0.9) / 256);
 }
 
+// The built-in Gulangyu sample's full-page viewport on a classic 2:3 poster.
+function samplePosterLayout(): FrameLayout {
+    return {
+        width: 203.2, height: 304.8,
+        mapRect: { x: 0, y: 0, width: 203.2, height: 304.8 },
+        bounds: {
+            west: 118.0522561956872, east: 118.07268040465449,
+            north: 24.46131479352872, south: 24.433425276875866,
+        },
+        project: () => ({ x: 0, y: 0 }),
+    };
+}
+
 function context() {
     return {
         save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), drawImage: vi.fn(), globalAlpha: 0.7,
@@ -102,14 +115,43 @@ describe('satellite viewport and output resolution', () => {
         }
     });
 
-    it('bounds huge exports at 64 tiles and tiny viewports at zoom 18', () => {
+    it('retains enough real source detail for default and larger poster exports', () => {
+        const paper = samplePosterLayout();
+        const preview = satellite.getFrameSatellitePlan(paper, 3);
+        const standard = satellite.getFrameSatellitePlan(paper, 1800 / paper.height);
+        const large = satellite.getFrameSatellitePlan(paper, 3600 / paper.height);
+        expect(preview).toMatchObject({ zoom: 16, tiles: expect.any(Array) });
+        expect(preview.tiles).toHaveLength(30);
+        expect(standard.zoom).toBe(17);
+        expect(standard.tiles).toHaveLength(96);
+        expect(large.zoom).toBe(18);
+        expect(large.tiles).toHaveLength(345);
+        for (const [longEdge, plan] of [[1800, standard], [3600, large]] as const) {
+            expect(plan.world.height * 256 * 2 ** plan.zoom).toBeGreaterThanOrEqual(longEdge);
+        }
+        const lowResolutionSource = satellite.getFrameSatellitePlan(paper, 6000 / paper.height, 14);
+        expect(lowResolutionSource.zoom).toBe(14);
+        expect(lowResolutionSource.tiles).toHaveLength(4);
+    });
+
+    it('bounds huge exports at 384 tiles and tiny viewports at zoom 18', () => {
         const wide = satellite.getFrameSatellitePlan(worldLayout(-0.25, -0.2, 0.75, 1.2, 1e9), 12);
         expect(wide.tiles.length).toBeGreaterThan(0);
-        expect(wide.tiles.length).toBeLessThanOrEqual(64);
+        expect(wide.tiles.length).toBeLessThanOrEqual(384);
+        expect(new Set(wide.tiles.map(tile => tile.x)).size).toBeLessThanOrEqual(32);
+        expect(new Set(wide.tiles.map(tile => tile.y)).size).toBeLessThanOrEqual(32);
         expect(wide.zoom).toBeLessThan(18);
         const tiny = satellite.getFrameSatellitePlan(worldLayout(0.50000001, 0.40000001, 0.50000002, 0.40000002), 12);
         expect(tiny.zoom).toBe(18);
         expect(tiny.tiles.length).toBeLessThanOrEqual(4);
+    });
+
+    it('limits each mosaic axis for very thin high resolution viewports', () => {
+        const paper = worldLayout(0.1, 0.4, 0.9, 0.40000001, 1e9);
+        const plan = satellite.getFrameSatellitePlan(paper, 12);
+        expect(plan.tiles.length).toBeGreaterThan(0);
+        expect(new Set(plan.tiles.map(tile => tile.x)).size).toBeLessThanOrEqual(32);
+        expect(new Set(plan.tiles.map(tile => tile.y)).size).toBeLessThanOrEqual(32);
     });
 
     it('keeps date line drawing coordinates continuous while wrapping requested X', () => {
@@ -161,7 +203,7 @@ describe('satellite source selection and fallback', () => {
         configure(FRAME_IMAGERY_PROVIDERS.eox);
         const tiny = worldLayout(0.50000001, 0.40000001, 0.50000002, 0.40000002);
         await expect(satellite.drawFrameSatelliteMap(context(), tiny, { pixelRatio: 12 })).resolves.toMatchObject({
-            status: 'ready', zoom: 14, attribution: FRAME_IMAGERY_PROVIDERS.eox.attribution,
+            status: 'ready', provider: 'eox', zoom: 14, attribution: FRAME_IMAGERY_PROVIDERS.eox.attribution,
         });
         expect(fetchMock.mock.calls.every(([url]) => url.endsWith('?provider=eox'))).toBe(true);
         expect(sourcesMock).toHaveBeenCalledWith('/voyage/tools/route-frame/imagery/sources', expect.anything());
@@ -395,7 +437,7 @@ describe('atomic, geographically aligned satellite drawing', () => {
         const statuses: string[] = [];
         const plan = satellite.getFrameSatellitePlan(paper);
         const result = await satellite.drawFrameSatelliteMap(ctx, paper, { onStatus: (status) => statuses.push(status) });
-        expect(result).toEqual({ status: 'ready', attribution: '© 天地图', zoom: plan.zoom, tiles: plan.tiles.length });
+        expect(result).toEqual({ status: 'ready', provider: 'tianditu', attribution: '© 天地图', zoom: plan.zoom, tiles: plan.tiles.length });
         expect(statuses).toEqual(['loading', 'ready']);
         expect(ctx.rect).toHaveBeenCalledWith(10, 20, 200, 260);
         expect(ctx.clip).toHaveBeenCalledOnce();
@@ -449,6 +491,38 @@ describe('atomic, geographically aligned satellite drawing', () => {
         expect(vi.mocked(ctx.drawImage).mock.calls[0][0]).toBe(mosaic.canvas);
         expect(mosaic.canvas.width).toBe(0);
         expect(mosaic.canvas.height).toBe(0);
+    });
+
+    it.each([[1800, 96], [3600, 345]])('composites a %i-pixel export and reuses its complete viewport for design edits', async (longEdge, tileCount) => {
+        const paper = samplePosterLayout(), ctx = context();
+        const createCanvas = document.createElement.bind(document);
+        vi.mocked(document.createElement).mockImplementationOnce((...args) => {
+            const canvas = createCanvas(...args) as HTMLCanvasElement;
+            vi.mocked(canvas.getContext('2d')!.drawImage).mockImplementation((image) => {
+                expect((image as ImageBitmap).close).not.toHaveBeenCalled();
+            });
+            return canvas;
+        });
+        const result = await satellite.drawFrameSatelliteMap(ctx, paper, { pixelRatio: longEdge / paper.height });
+        expect(result).toMatchObject({ status: 'ready', tiles: tileCount });
+        expect(fetchMock).toHaveBeenCalledTimes(tileCount);
+        const mosaic = mosaics[0];
+        expect(mosaic.context.drawImage).toHaveBeenCalledTimes(tileCount);
+        expect(mosaic.width * mosaic.height).toBe(tileCount * 256 * 256);
+        expect(mosaic.width * mosaic.height).toBeLessThanOrEqual(384 * 256 * 256);
+        expect(mosaic.width).toBeLessThanOrEqual(8192);
+        expect(mosaic.height).toBeLessThanOrEqual(8192);
+        expect(ctx.drawImage).toHaveBeenCalledOnce();
+        expect(mosaic.canvas.width).toBe(0);
+        expect(mosaic.canvas.height).toBe(0);
+        await expect(satellite.drawFrameSatelliteMap(ctx, paper, { pixelRatio: longEdge / paper.height })).resolves.toMatchObject({
+            status: 'ready', tiles: tileCount,
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(tileCount);
+        expect(decodeMock).toHaveBeenCalledTimes(tileCount);
+        expect(mosaics[1].canvas.width).toBe(0);
+        expect(mosaics[1].canvas.height).toBe(0);
+        expect(bitmaps.every(image => !vi.mocked(image.close).mock.calls.length)).toBe(true);
     });
 
     it('preserves the empty Mercator margin above the north tile boundary', async () => {
@@ -654,16 +728,16 @@ describe('satellite request cancellation and resource ownership', () => {
     });
 
     it('bounds completed bitmap storage and evicts the least recently used tile', async () => {
-        for (let index = 0; index < 64; index++) await satellite.drawFrameSatelliteMap(context(), singleTile(index));
-        expect(fetchMock).toHaveBeenCalledTimes(64);
+        for (let index = 0; index < 384; index++) await satellite.drawFrameSatelliteMap(context(), singleTile(index));
+        expect(fetchMock).toHaveBeenCalledTimes(384);
         const oldest = bitmaps[0], second = bitmaps[1];
         await satellite.drawFrameSatelliteMap(context(), singleTile(0));
-        await satellite.drawFrameSatelliteMap(context(), singleTile(64));
-        expect(fetchMock).toHaveBeenCalledTimes(65);
+        await satellite.drawFrameSatelliteMap(context(), singleTile(384));
+        expect(fetchMock).toHaveBeenCalledTimes(385);
         expect(oldest.close).not.toHaveBeenCalled();
         expect(second.close).toHaveBeenCalledOnce();
         await satellite.drawFrameSatelliteMap(context(), singleTile(1));
-        expect(fetchMock).toHaveBeenCalledTimes(66);
+        expect(fetchMock).toHaveBeenCalledTimes(386);
     });
 
     it('shares a completed bitmap after concurrent decodes and releases the duplicate', async () => {
@@ -692,7 +766,7 @@ describe('satellite request cancellation and resource ownership', () => {
         fetchMock.mockImplementation(async (url: string) => url.endsWith('/8/65/64') ? stalled.promise : new Response(new Blob([url])));
         const ctx = context(), rendering = satellite.drawFrameSatelliteMap(ctx, paper);
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/voyage/tools/route-frame/imagery/8/65/64', expect.anything()));
-        for (let index = 128; index < 193; index++) await satellite.drawFrameSatelliteMap(context(), singleTile(index));
+        for (let index = 128; index < 513; index++) await satellite.drawFrameSatelliteMap(context(), singleTile(index));
         expect(retained.close).not.toHaveBeenCalled();
         expect(ctx.drawImage).not.toHaveBeenCalled();
         stalled.resolve(new Response(new Blob(['last tile'])));
