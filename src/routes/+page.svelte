@@ -39,6 +39,14 @@
     import { localePreferenceCookie } from '$lib/i18n/preference';
     import type { FramePosterRatio, FrameContourStatus, FrameDesign, FrameFinish, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameView } from '$lib/route-frame/types';
 
+    const siteShare = {
+        title: '最美轨迹 · TraceBloom',
+        description: '把徒步、骑行和旅行轨迹，变成值得收藏的地图海报。',
+        url: 'https://trace-bloom.cqaiclub.online/',
+        image: 'https://trace-bloom.cqaiclub.online/share/tracebloom-v1.png',
+        imageAlt: '最美轨迹 TraceBloom 橙色山峰标志',
+    };
+
     let track = $state(createSampleTrack());
     let trackFileInput = $state<HTMLInputElement | null>(null);
     let photoFileInput = $state<HTMLInputElement | null>(null);
@@ -696,6 +704,24 @@
     <title>{$_('route-frame-page-title')}</title>
     <meta name="description" content={$_('route-frame-description')} />
     <meta name="theme-color" content="#f5f3ed" />
+    <link rel="canonical" href={siteShare.url} />
+    <link rel="image_src" href={siteShare.image} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={siteShare.title} />
+    <meta property="og:title" content={siteShare.title} />
+    <meta property="og:description" content={siteShare.description} />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:url" content={siteShare.url} />
+    <meta property="og:image" content={siteShare.image} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content={siteShare.imageAlt} />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content={siteShare.title} />
+    <meta name="twitter:description" content={siteShare.description} />
+    <meta name="twitter:image" content={siteShare.image} />
+    <meta name="twitter:image:alt" content={siteShare.imageAlt} />
 </svelte:head>
 
 {#snippet icon(name: string, size = 18)}
