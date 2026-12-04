@@ -117,6 +117,10 @@ The helper scripts must be deployed alongside `build/`. Set `TRACEBLOOM_2BULU_PY
 | `npm run preview` | Preview the production build on port 5181 |
 | `npm start` | Start the production Node server |
 | `npm run test:e2e` | Run Playwright browser tests |
+| `npm run miniapp:check` | Check the native WeChat mini program and its shared core |
+| `npm run miniapp:build` | Bundle the mini program into `miniprogram/dist` |
+| `npm run miniapp:dev` | Watch and rebuild mini program sources |
+| `npm run miniapp:smoke` | Verify the actual packaged App/Page and shared runtime without a browser |
 
 Browser tests require an already running app and use port 5180 by default. Install Chromium before the first run if needed. To test the preview server on port 5181:
 
@@ -124,6 +128,10 @@ Browser tests require an already running app and use port 5180 by default. Insta
 npx playwright install chromium
 TRACEBLOOM_TEST_BASE_URL=http://127.0.0.1:5181 npm run test:e2e
 ```
+
+### Native WeChat mini program
+
+The native client in `miniprogram/` reuses local track parsing, statistics, terrain and poster rendering. Run `npm run miniapp:build`, then import the `miniprogram` directory in official WeChat DevTools. It supports local files and photos, editable 2D posters, and saving 1200 × 1800 PNG images. Development configuration, privacy declarations and release verification are documented in [docs/wechat-miniapp.md](docs/wechat-miniapp.md). An account and a successful local bundle are not a published mini program; domain configuration, device verification, filing and platform review still apply.
 
 ### Environment variables
 

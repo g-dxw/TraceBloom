@@ -77,7 +77,7 @@ export function formatFrameJourneySubtitle(location: FrameJourneyLocation | null
     });
     const days = calendarDays(dates);
     if (dates && days !== null) {
-        const start = dates.start.replaceAll('-', '.'), end = dates.end.replaceAll('-', '.');
+        const start = dates.start.replace(/-/g, '.'), end = dates.end.replace(/-/g, '.');
         parts.push(start === end ? start : `${start}–${end}`, `${days} ${days === 1 ? 'DAY' : 'DAYS'}`);
     }
     return parts.join(' · ');

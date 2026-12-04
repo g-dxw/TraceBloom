@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["miniprogram-api-typings"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "$lib/*": ["../src/lib/*"],
+      "$app/paths": ["./src/core/app-paths.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

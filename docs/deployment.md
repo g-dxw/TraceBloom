@@ -4,7 +4,7 @@ GitHub Actions deploys `main` to `cqaiclubOnline` at `https://trace-bloom.cqaicl
 
 ## Build and release
 
-`.github/workflows/deploy.yml` uses Ubuntu 22.04 and Node.js 24.18.0 to run `npm ci`, `npm run check`, `npm test`, and `npm run build`. It also creates a disposable Python virtual environment, installs the pinned requests dependency, and runs the track helper's offline unit tests. Vite's `ssr.noExternal: true` inlines server dependencies into the build. CI then copies the release files to an isolated temporary directory without `node_modules`, starts the server there, and checks the home page and imagery sources endpoint. It checks the Python assets and verifies that unavailable Python dependencies produce the documented `missing_dependency` response; this check makes no requests to Two Steps. It records the commit in `REVISION` and packages only:
+`.github/workflows/deploy.yml` uses Ubuntu 22.04 and Node.js 24.18.0 to run `npm ci`, `npm run check`, `npm test`, and `npm run build`. It also checks, builds, and smoke-tests the native WeChat package; that package is not uploaded to WeChat by this workflow. CI creates a disposable Python virtual environment, installs the pinned requests dependency, and runs the track helper's offline unit tests. Vite's `ssr.noExternal: true` inlines server dependencies into the build. CI then copies the release files to an isolated temporary directory without `node_modules`, starts the server there, and checks the home page and imagery sources endpoint. It checks the Python assets and verifies that unavailable Python dependencies produce the documented `missing_dependency` response; this check makes no requests to Two Steps. It records the commit in `REVISION` and packages only:
 
 ```text
 build/

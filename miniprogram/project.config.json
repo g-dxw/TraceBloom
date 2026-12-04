@@ -1,0 +1,21 @@
+{
+  "appid": "wx5fd72b1d3256119b",
+  "projectname": "TraceBloom",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "dist/",
+  "libVersion": "latest",
+  "setting": {
+    "urlCheck": true,
+    "es6": true,
+    "postcss": false,
+    "minified": true,
+    "minifyWXSS": true,
+    "minifyWXML": true,
+    "uploadWithSourceMap": false,
+    "packNpmManually": false,
+    "enhance": true
+  },
+  "packOptions": {
+    "ignore": []
+  }
+}

@@ -1,0 +1,87 @@
+<view class="page">
+  <view class="intro">
+    <view class="brand-line"><view class="brand-mark" aria-hidden="true"></view><text class="brand-name">TraceBloom</text><text class="brand-caption">轨迹海报</text></view>
+    <text class="intro-title">把走过的路，留下来。</text>
+    <text class="intro-copy">导入一段旅程，做成属于你的海报。</text>
+  </view>
+
+  <view class="import-card">
+    <button class="primary-button import-button" hover-class="button-pressed" bindtap="onImportTrack" disabled="{{busy}}">从微信文件导入轨迹</button>
+    <view class="import-help"><text>GPX / TCX / KML / KMZ · 最大 20 MB</text><button class="text-button example-button" hover-class="button-pressed" bindtap="onUseExample" disabled="{{busy}}">使用示例</button></view>
+    <text class="privacy-note">轨迹和照片在本机处理，不上传原文件。</text>
+  </view>
+
+  <view class="track-summary">
+    <view class="track-heading"><text class="track-name">{{trackName}}</text><text class="sample-badge" wx:if="{{isSample}}">示例轨迹</text><text class="sample-badge local-badge" wx:else>已导入</text></view>
+    <view class="track-metrics"><text>{{distanceLabel}} KM</text><text>爬升 {{ascentLabel}} M</text><text>运动 {{durationLabel}}</text></view>
+    <text class="track-details">{{trackDetails}}</text>
+  </view>
+
+  <view class="preview-section">
+    <view class="section-heading"><text class="section-title">海报预览</text><text class="small-label">2:3 · 1200 × 1800</text></view>
+    <view class="preview-shell">
+      <movable-area class="preview-area" style="height: {{previewAreaHeight}}px;">
+        <movable-view class="poster-movable" direction="all" scale="{{true}}" scale-min="0.65" scale-max="3" scale-value="{{previewScale}}" x="{{previewX}}" y="{{previewY}}" style="width: {{previewWidth}}px; height: {{previewHeight}}px;">
+          <image wx:if="{{posterPath}}" class="poster-image" src="{{posterPath}}" mode="aspectFit" aria-label="{{title}}的轨迹海报预览"></image>
+          <view wx:else class="poster-placeholder"><text>准备你的海报</text></view>
+        </movable-view>
+      </movable-area>
+      <view wx:if="{{busy}}" class="loading-overlay" aria-role="status" aria-live="polite">
+        <view class="loading-card"><view class="spinner" aria-hidden="true"></view><text class="loading-title">{{statusText}}</text><text class="loading-detail">{{busyKind === 'save' ? '正在保存原尺寸 PNG' : '首次加载地图或地形可能需要一点时间'}}</text><button wx:if="{{busyKind !== 'save'}}" class="secondary-button cancel-button" hover-class="button-pressed" bindtap="onCancel">取消</button></view>
+      </view>
+    </view>
+    <view class="preview-caption"><text>双指缩放，拖动查看；缩放不会重新加载地图。</text><button class="text-button reset-button" hover-class="button-pressed" bindtap="onResetPreview" disabled="{{busy}}">复位</button></view>
+    <view wx:if="{{dirty && !busy}}" class="update-notice"><text>文字已修改</text><button class="text-button" hover-class="button-pressed" bindtap="onUpdatePreview">更新预览</button></view>
+  </view>
+
+  <view wx:if="{{errorText}}" class="feedback-card error-card" aria-role="alert">
+    <text class="feedback-title">{{errorTitle}}</text><text class="feedback-copy">{{errorText}}</text>
+    <view class="feedback-actions">
+      <button wx:if="{{albumPermissionDenied}}" class="secondary-button" hover-class="button-pressed" bindtap="onAlbumSettings" disabled="{{busy}}">去开启相册权限</button>
+      <button wx:if="{{canRetryRender}}" class="secondary-button" hover-class="button-pressed" bindtap="onUpdatePreview" disabled="{{busy}}">重新加载</button>
+      <button wx:if="{{renderIncomplete}}" class="text-button" hover-class="button-pressed" bindtap="onRouteOnly" disabled="{{busy}}">只保留轨迹</button>
+    </view>
+  </view>
+
+  <view class="editor-card">
+    <view class="section-heading"><text class="section-title">文字</text><text class="small-label">自由编辑</text></view>
+    <label class="field-label" for="poster-title">海报标题</label>
+    <input id="poster-title" class="text-input title-input" value="{{title}}" maxlength="48" placeholder="给这段旅程起个名字" bindinput="onTitleInput" bindblur="onTextCommit" bindconfirm="onTextCommit" disabled="{{busy}}" confirm-type="done" />
+    <label class="field-label subtitle-label" for="poster-subtitle">副标题</label>
+    <input id="poster-subtitle" class="text-input" value="{{subtitle}}" maxlength="120" placeholder="地点、日期，或想留下的一句话" bindinput="onSubtitleInput" bindblur="onTextCommit" bindconfirm="onTextCommit" disabled="{{busy}}" confirm-type="done" />
+    <text class="field-help">没有记录时间的轨迹，日期可自行填写。</text>
+  </view>
+
+  <view class="editor-card">
+    <view class="section-heading"><text class="section-title">配色</text><text class="small-label">{{themeName}}</text></view>
+    <view class="theme-grid">
+      <button wx:for="{{themes}}" wx:key="id" class="theme-button {{theme === item.id ? 'theme-selected' : ''}}" data-id="{{item.id}}" bindtap="onThemeChange" disabled="{{busy}}" hover-class="button-pressed" aria-label="{{item.name}}{{theme === item.id ? '，已选择' : ''}}">
+        <view class="theme-swatch" style="background: {{item.paper}};"><view class="theme-route" style="border-color: {{item.route}};"></view><view class="theme-ink" style="background: {{item.ink}};"></view><view wx:if="{{theme === item.id}}" class="theme-check" aria-hidden="true">✓</view></view><text class="theme-name">{{item.name}}</text>
+      </button>
+    </view>
+  </view>
+
+  <view class="editor-card">
+    <view class="section-heading"><text class="section-title">底图与地形</text><text class="small-label">按海报范围加载</text></view>
+    <view class="switch-row"><view class="switch-copy"><text class="control-label">地图底图</text><text class="field-help">{{photoPath ? '照片背景已替换地图底图' : '道路、水系与地物'}}</text></view><switch checked="{{showMap && !photoPath}}" color="#ed5a28" bindchange="onMapChange" disabled="{{busy || photoPath !== ''}}" aria-label="显示地图底图" /></view>
+    <text class="field-label terrain-label">地形叠加</text>
+    <view class="terrain-grid"><button wx:for="{{terrainModes}}" wx:key="id" class="terrain-button {{terrainMode === item.id ? 'terrain-selected' : ''}}" data-id="{{item.id}}" hover-class="button-pressed" bindtap="onTerrainChange" disabled="{{busy}}"><text class="terrain-name">{{item.name}}</text><text class="terrain-caption">{{item.caption}}</text><text class="terrain-active" wx:if="{{terrainMode === item.id}}">已选择</text></button></view>
+    <view class="switch-row stats-row"><view class="switch-copy"><text class="control-label">运动数据与海拔曲线</text><text class="field-help">保留轨迹原始统计</text></view><switch checked="{{showStats}}" color="#ed5a28" bindchange="onStatsChange" disabled="{{busy}}" aria-label="显示运动数据与海拔曲线" /></view>
+  </view>
+
+  <view class="editor-card photo-card">
+    <view class="section-heading"><text class="section-title">照片背景</text><text class="small-label">可选</text></view>
+    <view wx:if="{{photoPath}}" class="photo-row"><image class="photo-thumbnail" src="{{photoPath}}" mode="aspectFill" aria-label="已选择的海报背景照片"></image><view class="photo-actions"><button class="secondary-button" hover-class="button-pressed" bindtap="onChoosePhoto" disabled="{{busy}}">更换照片</button><button class="text-button" hover-class="button-pressed" bindtap="onRemovePhoto" disabled="{{busy}}">移除照片</button></view></view>
+    <button wx:else class="secondary-button photo-button" hover-class="button-pressed" bindtap="onChoosePhoto" disabled="{{busy}}">从相册选择照片</button>
+    <view wx:if="{{photoPath}}" class="photo-opacity"><view class="slider-label"><text class="control-label">照片浓度</text><text class="small-label">{{photoOpacity}}%</text></view><slider min="0" max="100" step="5" value="{{photoOpacity}}" activeColor="#ed5a28" backgroundColor="#e4e0d8" block-color="#ed5a28" block-size="24" bindchange="onPhotoOpacityChange" disabled="{{busy}}" aria-label="照片浓度" /></view>
+    <text class="field-help">选一张旅途照片，文字区域自动保留遮罩。</text>
+  </view>
+
+  <view class="footer-note"><text>TraceBloom · 把旅程留在一张海报里</text><button wx:if="{{privacyAvailable}}" class="text-button" hover-class="button-pressed" bindtap="onOpenPrivacyContract">隐私保护指引</button></view>
+
+  <view class="save-bar"><view class="save-meta"><text class="save-format">高清 PNG</text><text class="save-size">1200 × 1800 · 2:3</text></view><button class="primary-button save-button" hover-class="button-pressed" bindtap="onSave" disabled="{{busy || (!dirty && !canSave)}}" loading="{{busyKind === 'save'}}">{{dirty ? '生成并保存海报' : '保存到相册'}}</button></view>
+
+  <canvas type="2d" id="poster-export-canvas" class="export-canvas" style="width: 1200px; height: 1800px;" aria-hidden="true"></canvas>
+
+  <view wx:if="{{privacyVisible}}" class="privacy-mask" catchtouchmove="noop"><view class="privacy-dialog" aria-role="dialog" aria-label="隐私保护指引"><text class="privacy-title">先了解一下你的隐私</text><text class="privacy-copy">导入的轨迹和照片只在本机处理；制作海报时，会按轨迹范围请求地图与地形。保存图片时，需要你允许写入相册。</text><text class="privacy-copy">请阅读并同意隐私保护指引后继续。</text><button class="privacy-link text-button" hover-class="button-pressed" bindtap="onOpenPrivacyContract">{{privacyContractName}}</button><button id="agree-privacy" class="primary-button" hover-class="button-pressed" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onAgreePrivacyAuthorization">同意并继续</button><button class="text-button privacy-decline" hover-class="button-pressed" bindtap="onDeclinePrivacyAuthorization">暂不同意</button></view></view>
+</view>

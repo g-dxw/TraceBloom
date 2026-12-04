@@ -1,0 +1,4 @@
+{
+  "desc": "TraceBloom 轨迹海报工具",
+  "rules": [{ "action": "allow", "page": "pages/index/index" }]
+}

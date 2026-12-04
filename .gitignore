@@ -11,3 +11,5 @@ test-results/
 outputs/
 .venv-2bulu/
 scripts/2bulu/__pycache__/
+miniprogram/dist/
+miniprogram/project.private.config.json

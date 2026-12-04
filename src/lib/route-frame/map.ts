@@ -70,7 +70,7 @@ export function classifyFrameMapFeature(
     if (geometryType === 2) {
         if (layer === 'transportation') {
             if (className === 'rail' || className === 'transit') return { kind: 'rail', className: 'rail' };
-            if (Object.hasOwn(roadClasses, className)) return { kind: 'road', className: roadClasses[className] };
+            if (Object.prototype.hasOwnProperty.call(roadClasses, className)) return { kind: 'road', className: roadClasses[className] };
         }
         if (layer === 'waterway' && waterwayClasses.has(className)) return { kind: 'waterway', className };
         return null;

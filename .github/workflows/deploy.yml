@@ -30,6 +30,9 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: npm run miniapp:check
+      - run: npm run miniapp:build
+      - run: npm run miniapp:smoke
       - name: Check the browser-free track helper
         run: |
           python3 -m venv .venv-2bulu

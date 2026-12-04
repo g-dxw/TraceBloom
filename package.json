@@ -19,7 +19,11 @@
     "test:unit": "vitest run",
     "setup:2bulu": "python3 -m venv .venv-2bulu && .venv-2bulu/bin/python3 -m pip install -r scripts/2bulu/requirements.txt",
     "test:2bulu": ".venv-2bulu/bin/python3 -m unittest discover -s scripts/2bulu -p 'test_*.py'",
-    "test:e2e": "playwright test --project=components"
+    "test:e2e": "playwright test --project=components",
+    "miniapp:build": "node scripts/build-miniprogram.mjs",
+    "miniapp:dev": "node scripts/build-miniprogram.mjs --watch",
+    "miniapp:check": "tsc --project miniprogram/tsconfig.json",
+    "miniapp:smoke": "node scripts/smoke-miniprogram.mjs"
   },
   "dependencies": {
     "@lucide/svelte": "1.86.0",
@@ -44,6 +48,8 @@
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "26.6.5",
     "@types/three": "0.186.0",
+    "esbuild": "0.28.2",
+    "miniprogram-api-typings": "5.3.1",
     "svelte": "5.57.2",
     "svelte-check": "4.7.7",
     "tailwindcss": "4.3.3",
