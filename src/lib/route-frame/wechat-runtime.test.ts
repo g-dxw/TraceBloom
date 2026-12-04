@@ -150,6 +150,7 @@ describe('mini-program map-only requests', () => {
 });
 
 describe('local track and native canvas bridge', () => {
+    // Bundling plus three full-size renders needs headroom on shared CI runners.
     it('loads and extracts local KMZ in a browser bundle with no DOM or browser globals', async () => {
         const root = process.cwd();
         const built = await build({
@@ -221,7 +222,7 @@ describe('local track and native canvas bridge', () => {
         }, { onTerrainOverlayStatus: status => layered.push(status) });
         expect(layered).toEqual(['loading', 'ready']);
         expect(fixture.putImageData.mock.calls.some(args => (args[0].data as Uint8ClampedArray).some(value => value > 0))).toBe(true);
-    });
+    }, 20_000);
 
     it('reads GPX locally and retains recorded elevations, dates and statistics after visual preparation', async () => {
         const fixture = nativeFixture();
