@@ -39,6 +39,7 @@
 
 <svelte:head>
     <title>{$_('route-frame-page-title')}</title>
+    <meta name="google-site-verification" content="NH7Hg7vhCJlWiTYMAzx2rjM8e3dG5A58RB5OiThRDAU" />
     <meta name="description" content={$_('route-frame-description')} />
     <meta name="theme-color" content="#f5f3ed" />
     <link rel="canonical" href={site.url} />

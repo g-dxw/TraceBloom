@@ -1,4 +1,5 @@
 import { DOMParser, type Element } from '@xmldom/xmldom';
+import { readdir } from 'node:fs/promises';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 
 const baseURL = process.env.TRACEBLOOM_TEST_BASE_URL ?? 'http://127.0.0.1:5180';
@@ -70,6 +71,7 @@ function assertPageMetadata(html: string, language: 'zh' | 'en') {
     const titles = Array.from(document.getElementsByTagName('title'));
     expect(titles).toHaveLength(1);
     expect(titles[0].textContent).toContain(brand);
+    expect(metadata(document, 'google-site-verification')).toBe('NH7Hg7vhCJlWiTYMAzx2rjM8e3dG5A58RB5OiThRDAU');
     const description = metadata(document, 'description');
     expect(description.length).toBeGreaterThan(20);
     if (language === 'zh') expect(description).toMatch(/[\u3400-\u9fff]/);
@@ -141,6 +143,16 @@ test('serves a public robots policy allowing the homepage and advertising the pr
     const sitemapDirectives = policy.split(/\r?\n/)
         .map(line => line.match(/^Sitemap:\s*(\S+)\s*$/i)?.[1]).filter(Boolean);
     expect(sitemapDirectives).toEqual([`${productionRoot}sitemap.xml`]);
+
+    const staticEntries = await readdir(new URL('../../../static/', import.meta.url), { withFileTypes: true });
+    const keyFiles = staticEntries.filter(entry => entry.isFile() && /^[a-f0-9]{32}\.txt$/.test(entry.name));
+    expect(keyFiles, 'Exactly one public IndexNow verification file is present').toHaveLength(1);
+    const [keyFile] = keyFiles;
+    if (!keyFile) throw new Error('The static IndexNow verification file is missing');
+    const keyResponse = await request.get(`/${keyFile.name}`);
+    expect(keyResponse.status()).toBe(200);
+    expect(keyResponse.headers()['content-type']).toMatch(/^text\/plain\b/i);
+    expect((await keyResponse.text()).trim()).toBe(keyFile.name.slice(0, -4));
 });
 
 test('serves a valid sitemap with only the production homepage', async ({ request }) => {
