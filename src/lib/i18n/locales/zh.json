@@ -1,12 +1,12 @@
 {
   "route-frame-name": "最美轨迹",
-  "route-frame-page-title": "最美轨迹 · TraceBloom",
-  "route-frame-description": "在浏览器中将 GPX、TCX、KML、KMZ 轨迹免费制作成海报并下载，预览立体相框，也可联系作者订购实物相框。",
+  "route-frame-page-title": "GPX 轨迹海报在线制作与下载 - 最美轨迹 TraceBloom",
+  "route-frame-description": "最美轨迹 TraceBloom 免费在线制作徒步、跑步、骑行地图海报。导入 GPX、TCX、KML、KMZ 或两步路公开轨迹，自定义地图、照片与运动数据，下载 PNG 海报，预览立体相框，无需登录。",
   "route-frame-back": "最美轨迹首页",
   "route-frame-private": "文件留在你的设备",
   "route-frame-free": "免费使用 · 无需登录",
   "route-frame-eyebrow": "为走过的路，留一个位置",
-  "route-frame-heading": "把走过的路，做成海报。",
+  "route-frame-heading": "GPX 轨迹海报在线制作 · 最美轨迹 TraceBloom",
   "route-frame-intro": "导入一条轨迹，生成专属海报，也可以装进立体相框。",
   "route-frame-editor": "设计你的作品",
   "route-frame-source": "选择轨迹",
@@ -281,5 +281,14 @@
   "route-frame-creator-support-description": "如果这个项目对你有帮助，欢迎自愿打赏，支持后续开发与维护。感谢你的心意。",
   "route-frame-creator-support-alt": "旺仔的微信打赏收款码，用于自愿支持 TraceBloom 项目",
   "route-frame-creator-support-caption": "微信收款码 · 自愿打赏",
-  "route-frame-creator-dialog-close": "关闭弹窗"
+  "route-frame-creator-dialog-close": "关闭弹窗",
+  "route-frame-site-image-alt": "最美轨迹 TraceBloom 橙色山峰标志",
+  "route-frame-guide-heading": "轨迹海报制作指南",
+  "route-frame-guide-intro": "最美轨迹 TraceBloom 把徒步、跑步、骑行和旅行轨迹变成地图海报。免费使用，无需登录，也可以预览立体相框。",
+  "route-frame-guide-formats-question": "支持哪些轨迹格式？",
+  "route-frame-guide-formats-answer": "支持导入 GPX、TCX、KML 和 KMZ 文件，也可以粘贴两步路公开轨迹链接或分享文字。没有文件时，可以先用示例轨迹体验。",
+  "route-frame-guide-export-question": "怎样制作并下载海报？",
+  "route-frame-guide-export-answer": "导入轨迹后，选择地图主题，修改标题与副标题，按需加入照片、运动数据或地形图层。选择海报比例和分辨率，再下载 PNG 图片。",
+  "route-frame-guide-privacy-question": "轨迹和照片在哪里处理？",
+  "route-frame-guide-privacy-answer": "本地轨迹文件和照片在浏览器中解析与绘制。地图、地形和地点查询需要联网；导入两步路公开链接时，由服务器获取轨迹，再在浏览器中生成作品。"
 }

@@ -24,6 +24,7 @@
     import PosterPreview from '$lib/components/route-frame/poster-preview.svelte';
     import CreatorDialogs from '$lib/components/route-frame/creator-dialogs.svelte';
     import SaveImageDialog from '$lib/components/route-frame/save-image-dialog.svelte';
+    import SiteSeo from '$lib/components/site-seo.svelte';
     import { createSampleTrack, getFrameDisplayDurationSeconds, getFrameLayout } from '$lib/route-frame/track';
     import { readFrameTrackFile } from '$lib/route-frame/track-file';
     import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
@@ -38,14 +39,6 @@
     import { CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, getFrameTheme } from '$lib/route-frame/themes';
     import { localePreferenceCookie } from '$lib/i18n/preference';
     import type { FramePosterRatio, FrameContourStatus, FrameDesign, FrameFinish, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameView } from '$lib/route-frame/types';
-
-    const siteShare = {
-        title: '最美轨迹 · TraceBloom',
-        description: '把徒步、骑行和旅行轨迹，变成值得收藏的地图海报。',
-        url: 'https://trace-bloom.cqaiclub.online/',
-        image: 'https://trace-bloom.cqaiclub.online/share/tracebloom-v1.png',
-        imageAlt: '最美轨迹 TraceBloom 橙色山峰标志',
-    };
 
     let track = $state(createSampleTrack());
     let trackFileInput = $state<HTMLInputElement | null>(null);
@@ -700,29 +693,7 @@
 
 <svelte:window ononline={retryFailedPreview} />
 
-<svelte:head>
-    <title>{$_('route-frame-page-title')}</title>
-    <meta name="description" content={$_('route-frame-description')} />
-    <meta name="theme-color" content="#f5f3ed" />
-    <link rel="canonical" href={siteShare.url} />
-    <link rel="image_src" href={siteShare.image} />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content={siteShare.title} />
-    <meta property="og:title" content={siteShare.title} />
-    <meta property="og:description" content={siteShare.description} />
-    <meta property="og:locale" content="zh_CN" />
-    <meta property="og:url" content={siteShare.url} />
-    <meta property="og:image" content={siteShare.image} />
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:width" content="512" />
-    <meta property="og:image:height" content="512" />
-    <meta property="og:image:alt" content={siteShare.imageAlt} />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content={siteShare.title} />
-    <meta name="twitter:description" content={siteShare.description} />
-    <meta name="twitter:image" content={siteShare.image} />
-    <meta name="twitter:image:alt" content={siteShare.imageAlt} />
-</svelte:head>
+<SiteSeo />
 
 {#snippet icon(name: string, size = 18)}
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -779,7 +750,7 @@
                     <Accordion.Root type="multiple" bind:value={openSections} class="editor-sections">
                         {#if !isMobile.current || mobileToolSections[mobileTool].includes('source')}
 <Accordion.Item value="source" class="editor-section source-section">
-                            <Accordion.Trigger class="section-trigger"><span class="section-title"><span class="step">01</span>{$_('route-frame-source')}</span></Accordion.Trigger>
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">01</span>{$_('route-frame-source')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
                                 <Tabs.Root bind:value={sourceMethod} class="source-tabs">
                                     <Tabs.List class="source-tabs-list" aria-label={$_('route-frame-source-method')}>
@@ -829,7 +800,7 @@
 
                         {#if !isMobile.current || mobileToolSections[mobileTool].includes('style')}
 <Accordion.Item value="style" class="editor-section">
-                            <Accordion.Trigger class="section-trigger"><span class="section-title"><span class="step">02</span>{$_('route-frame-style')}</span></Accordion.Trigger>
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">02</span>{$_('route-frame-style')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
                                 <p class="current-theme" data-testid="current-theme" role="status"><span>{$_('route-frame-theme-current')}</span><Badge variant="secondary">{$_(`route-frame-theme-${design.theme}`)}</Badge></p>
                                 <Dialog.Root bind:open={() => themePickerOpen, (open) => { if (!open || exportState === 'idle') themePickerOpen = open; }}>
@@ -881,7 +852,7 @@
 
                         {#if !isMobile.current || mobileToolSections[mobileTool].includes('layers')}
 <Accordion.Item value="layers" class="editor-section">
-                            <Accordion.Trigger class="section-trigger"><span class="section-title"><span class="step">03</span>{$_('route-frame-layers')}</span></Accordion.Trigger>
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">03</span>{$_('route-frame-layers')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
                                 <div class="toggle-row"><Label for="map-toggle">{$_('route-frame-map')}</Label><Switch id="map-toggle" data-testid="map-toggle" checked={design.showMap} onCheckedChange={changeMap} disabled={!!design.photoDataUrl || exportState !== 'idle'} /></div>
                                 {#if design.showMap}
@@ -966,7 +937,7 @@
 
                         {#if !isMobile.current || mobileToolSections[mobileTool].includes('canvas')}
 <Accordion.Item value="canvas" class="editor-section">
-                            <Accordion.Trigger class="section-trigger"><span class="section-title"><span class="step">04</span>{$_('route-frame-canvas-settings')}</span></Accordion.Trigger>
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">04</span>{$_('route-frame-canvas-settings')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
                                 {#if outputMode === 'poster'}
                                     <div class="field-group">
@@ -1033,12 +1004,23 @@
                         </Accordion.Item>
 {/if}
                     </Accordion.Root>
+                    <section class="tool-guide" aria-labelledby="route-frame-guide-title">
+                        <h2 id="route-frame-guide-title">{$_('route-frame-guide-heading')}</h2>
+                        <p>{$_('route-frame-guide-intro')}</p>
+                        {#each ['formats', 'export', 'privacy'] as topic}
+                            <details>
+                                <summary>{$_(`route-frame-guide-${topic}-question`)}</summary>
+                                <p>{$_(`route-frame-guide-${topic}-answer`)}</p>
+                            </details>
+                        {/each}
+                    </section>
                 </div>
             </ScrollArea.Root>
 {/snippet}
 
 <BitsConfig defaultPortalTo="#route-frame-portals">
-<div class="studio route-frame-ui" data-testid="route-frame-studio" data-output-mode={outputMode} data-poster-ratio={posterRatio} data-ready={previewReady ? 'true' : 'false'} data-webgl={webglUnavailable ? 'unavailable' : 'available'} data-map-style={design.mapStyle ?? 'vector'} data-map-status={mapStatus} data-map-provider={mapStatus === 'ready' && design.showMap && design.mapStyle === 'satellite' && !design.photoDataUrl ? satelliteDetails?.provider : undefined} data-contour-status={contourStatus} data-terrain-overlay-status={terrainOverlayStatus} data-terrain3d-status={terrainStatus} data-theme={design.theme}>
+<main class="studio route-frame-ui" data-testid="route-frame-studio" data-output-mode={outputMode} data-poster-ratio={posterRatio} data-ready={previewReady ? 'true' : 'false'} data-webgl={webglUnavailable ? 'unavailable' : 'available'} data-map-style={design.mapStyle ?? 'vector'} data-map-status={mapStatus} data-map-provider={mapStatus === 'ready' && design.showMap && design.mapStyle === 'satellite' && !design.photoDataUrl ? satelliteDetails?.provider : undefined} data-contour-status={contourStatus} data-terrain-overlay-status={terrainOverlayStatus} data-terrain3d-status={terrainStatus} data-theme={design.theme}>
+    <h1 class="sr-only">{$_('route-frame-heading')}</h1>
     <div class="workspace">
         {#if !isMobile.current}
         <aside class="editor" aria-label={$_('route-frame-editor')}>
@@ -1072,8 +1054,7 @@
         </aside>
         {/if}
 
-        <main class="preview-column" aria-label={$_(outputMode === 'poster' ? 'route-frame-poster-preview' : 'route-frame-preview')}>
-            <h1 class="sr-only">{$_('route-frame-heading')}</h1>
+        <section class="preview-column" aria-label={$_(outputMode === 'poster' ? 'route-frame-poster-preview' : 'route-frame-preview')}>
             <p class="sr-only" role="status" aria-atomic="true">{previewLoading ? $_(previewLoadingLabel) : previewFailed ? $_('route-frame-preview-error') : $_('route-frame-ready')}</p>
             <section class="preview-shell" class:dark-preview={currentTheme.isDark} aria-label={$_(outputMode === 'poster' ? 'route-frame-poster-preview' : 'route-frame-preview')}>
                 {#if isMobile.current}
@@ -1101,7 +1082,7 @@
                 </div>
             </section>
             {#if isMobile.current && ((mapStatus === 'unavailable' && design.showMap && !design.photoDataUrl) || (outputMode === 'frame' && webglUnavailable))}<aside class="canvas-notice">{@render previewStatus()}</aside>{/if}
-        </main>
+        </section>
     </div>
     {#if isMobile.current}
         <nav class="mobile-dock" data-testid="mobile-tools" aria-label={$_('route-frame-editor')}>
@@ -1136,7 +1117,7 @@
     <CreatorDialogs bind:purchaseOpen bind:aboutOpen />
     <SaveImageDialog bind:image={saveImage} returnFocus={exportReturnFocus} />
     <div id="route-frame-portals"></div>
-</div>
+</main>
 </BitsConfig>
 
 <style>
@@ -1155,6 +1136,12 @@
     .studio :global(.about-author) { width: 44px; min-width: 44px; padding: 0; color: #78716c; }
     .studio :global(.editor-scroll) { height: 100%; min-height: 0; }
     .studio :global(.editor-content) { padding: 4px 24px 22px; }
+    .studio :global(.tool-guide) { margin-top: 22px; color: #57534e; font-size: 13px; line-height: 1.8; }
+    .studio :global(.tool-guide h2) { margin: 0 0 8px; color: var(--ui-foreground); font-size: 14px; font-weight: 600; }
+    .studio :global(.tool-guide p) { margin: 0 0 12px; }
+    .studio :global(.tool-guide details) { border-top: 1px solid var(--ui-border); }
+    .studio :global(.tool-guide summary) { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 500; }
+    .studio :global(.tool-guide summary:focus-visible) { outline: 2px solid var(--ui-primary); outline-offset: 2px; border-radius: 3px; }
     .studio :global(.editor-section) { border-bottom: 1px solid var(--ui-border); }
     .studio :global(.section-trigger) { padding-block: 18px; color: #3f3f46; font-size: 14px; font-weight: 600; text-decoration: none; gap: 10px; }
     .studio :global(.section-trigger:hover) { text-decoration: none; color: var(--ui-primary-text); }

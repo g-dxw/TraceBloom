@@ -47,6 +47,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-Thin.ttf") format("truetype");
     font-weight: 100;
     font-style: normal;
@@ -54,6 +55,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-ThinItalic.ttf") format("truetype");
     font-weight: 100;
     font-style: italic;
@@ -62,6 +64,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-ExtraLight.ttf") format("truetype");
     font-weight: 200;
     font-style: normal;
@@ -69,6 +72,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-ExtraLight.ttf") format("truetype");
     font-weight: 200;
     font-style: italic;
@@ -76,6 +80,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-Light.ttf") format("truetype");
     font-weight: 300;
     font-style: normal;
@@ -83,6 +88,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-LightItalic.ttf") format("truetype");
     font-weight: 300;
     font-style: italic;
@@ -90,6 +96,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-Regular.ttf") format("truetype");
     font-weight: 400;
     font-style: normal;
@@ -97,6 +104,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-Italic.ttf") format("truetype");
     font-weight: 400;
     font-style: italic;
@@ -104,6 +112,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-Medium.ttf") format("truetype");
     font-weight: 500;
     font-style: normal;
@@ -111,6 +120,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-MediumItalic.ttf") format("truetype");
     font-weight: 500;
     font-style: italic;
@@ -118,6 +128,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-SemiBold.ttf") format("truetype");
     font-weight: 600;
     font-style: normal;
@@ -125,6 +136,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-SemiBoldItalic.ttf") format("truetype");
     font-weight: 600;
     font-style: italic;
@@ -132,6 +144,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-Bold.ttf") format("truetype");
     font-weight: 700;
     font-style: normal;
@@ -139,6 +152,7 @@ body {
 
 @font-face {
     font-family: "IBMPlexSans";
+    font-display: swap;
     src: url("/fonts/IBMPlexSans/IBMPlexSans-BoldItalic.ttf") format("truetype");
     font-weight: 700;
     font-style: italic;

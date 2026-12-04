@@ -59,6 +59,16 @@ try {
         await delay(250);
     }
     assert.ok(ready, 'Standalone production homepage must render');
+    // These request-only checks need no browser installation and validate the
+    // same isolated production runtime that will be shipped by CI.
+    const seoCheck = spawnSync(process.execPath, [
+        'node_modules/@playwright/test/cli.js', 'test', '--project=components', 'seo.spec.ts',
+    ], {
+        env: { ...process.env, TRACEBLOOM_TEST_BASE_URL: origin },
+        encoding: 'utf8', timeout: 30_000,
+    });
+    assert.ifError(seoCheck.error);
+    assert.equal(seoCheck.status, 0, `SEO smoke checks failed:\n${seoCheck.stdout}\n${seoCheck.stderr}`);
     const response = await fetch(`${origin}/tools/route-frame/imagery/sources`, { signal: AbortSignal.timeout(2_000) });
     assert.equal(response.status, 200);
     assert.ok((await response.json()).providers.some(provider => provider.id === 'eox'));
@@ -69,7 +79,7 @@ try {
     });
     assert.equal(importResponse.status, 503);
     assert.equal((await importResponse.json()).code, 'missing_dependency');
-    console.log('Standalone release passed: homepage, imagery API, helper assets and controlled missing-dependency response, without node_modules');
+    console.log('Standalone release passed: SSR SEO, robots/sitemap, homepage, imagery API, helper assets and controlled missing-dependency response, without runtime node_modules');
 } catch (error) {
     console.error(output);
     throw error;

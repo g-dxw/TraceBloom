@@ -1,12 +1,12 @@
 {
   "route-frame-name": "Beautiful trails",
-  "route-frame-page-title": "TraceBloom · Route Posters & Frames",
-  "route-frame-description": "Create and download free posters from GPX, TCX, KML and KMZ tracks in your browser. Preview 3D frames and contact the creator to order a physical frame.",
+  "route-frame-page-title": "Free GPX Route Poster Maker - TraceBloom 最美轨迹",
+  "route-frame-description": "Turn hiking, running and cycling tracks into free map posters. Import GPX, TCX, KML, KMZ or public 2bulu routes, customize your design and download PNG images. No sign-in required.",
   "route-frame-back": "TraceBloom home",
   "route-frame-private": "Files stay on your device",
   "route-frame-free": "Free to use · No sign-in",
   "route-frame-eyebrow": "MAKE ROOM FOR THE JOURNEY",
-  "route-frame-heading": "Turn your route into a poster.",
+  "route-frame-heading": "GPX Route Poster Maker · TraceBloom",
   "route-frame-intro": "Bring a track, create your poster, or display it in a 3D frame.",
   "route-frame-editor": "Design your piece",
   "route-frame-source": "Choose a route",
@@ -281,5 +281,14 @@
   "route-frame-creator-support-description": "If TraceBloom has helped you, you’re welcome to leave a voluntary tip to support its development and maintenance. Thank you.",
   "route-frame-creator-support-alt": "Wangzai’s WeChat payment QR code for a voluntary tip supporting TraceBloom",
   "route-frame-creator-support-caption": "WeChat payment code · Voluntary tip",
-  "route-frame-creator-dialog-close": "Close dialog"
+  "route-frame-creator-dialog-close": "Close dialog",
+  "route-frame-site-image-alt": "TraceBloom orange mountain logo",
+  "route-frame-guide-heading": "Make a route poster",
+  "route-frame-guide-intro": "TraceBloom turns hiking, running, cycling and travel routes into map posters. Create posters for free without signing in, or preview your route in a 3D frame.",
+  "route-frame-guide-formats-question": "Which track formats can I use?",
+  "route-frame-guide-formats-answer": "Import GPX, TCX, KML or KMZ files, or paste a public 2bulu track link or share text. You can also try the sample route before importing your own.",
+  "route-frame-guide-export-question": "How do I create and download a poster?",
+  "route-frame-guide-export-answer": "Import a track, choose a map theme and edit the title and subtitle. Add a photo, activity statistics or terrain layers as needed, then choose an aspect ratio and resolution to download a PNG image.",
+  "route-frame-guide-privacy-question": "Where are tracks and photos processed?",
+  "route-frame-guide-privacy-answer": "Local track files and photos are parsed and drawn in your browser. Maps, terrain and place searches use online services. Public 2bulu links are fetched by the server, then turned into a design in your browser."
 }

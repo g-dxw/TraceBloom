@@ -16,6 +16,8 @@
 </script>
 
 <AccordionPrimitive.Header {level} class="flex">
+	{#snippet child({ props })}
+	<svelte:element this={`h${level}`} {...props}>
 	<AccordionPrimitive.Trigger
 		data-slot="accordion-trigger"
 		bind:ref
@@ -29,4 +31,6 @@
 		<ChevronDownIcon data-slot="accordion-trigger-icon" class="pointer-events-none shrink-0 group-aria-expanded/accordion-trigger:hidden" />
 		<ChevronUpIcon data-slot="accordion-trigger-icon" class="pointer-events-none hidden shrink-0 group-aria-expanded/accordion-trigger:inline" />
 	</AccordionPrimitive.Trigger>
+	</svelte:element>
+	{/snippet}
 </AccordionPrimitive.Header>
