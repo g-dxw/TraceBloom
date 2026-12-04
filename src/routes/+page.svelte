@@ -31,6 +31,7 @@
     import { simplifyFrameDisplayTrack } from '$lib/route-frame/display';
     import { resolveFrameElevation } from '$lib/route-frame/terrain';
     import { resetFrameTerrainFailures } from '$lib/route-frame/contours';
+    import { resetFrameMapFailures } from '$lib/route-frame/map';
     import { formatFrameJourneySubtitle, getFrameJourneyAnchor, getFrameJourneyDates, type FrameJourneyLocation } from '$lib/route-frame/journey';
     import { createFramePosterImage, downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
     import { FRAME_POSTER_PRESETS, FRAME_POSTER_DEFAULT_LONG_EDGE, FRAME_POSTER_MIN_LONG_EDGE, FRAME_POSTER_MAX_LONG_EDGE, getFramePosterPixelDimensions } from '$lib/route-frame/canvas';
@@ -200,6 +201,7 @@
         untrack(() => {
             posterReady = false;
             posterPreviewError = false;
+            if (exportNotice === 'error') exportNotice = null;
             mapStatus = currentDesign.showMap && !currentDesign.photoDataUrl ? 'loading' : 'off';
             satelliteDetails = undefined;
             contourStatus = currentDesign.showContours ? 'loading' : 'off';
@@ -247,14 +249,21 @@
 
     function retryPreview() {
         resetFrameTerrainFailures();
+        resetFrameMapFailures();
         sceneReady = false;
         posterReady = false;
+        posterPreviewError = false;
+        exportNotice = null;
         mapStatus = 'loading';
         contourStatus = design.showContours ? 'loading' : 'off';
         terrainOverlayStatus = design.showTerrainOverlay ? 'loading' : 'off';
         contourIntervalM = undefined;
         terrainStatus = outputMode === 'frame' && design.showTerrain3d ? 'loading' : 'off';
         mapRevision++;
+    }
+
+    function retryFailedPreview() {
+        if (previewFailed && !importing && !photoImporting && exportState === 'idle') retryPreview();
     }
 
     function invalidateBackground() {
@@ -680,6 +689,8 @@
         return `${Math.floor(rounded / 3600)}:${String(Math.floor(rounded / 60) % 60).padStart(2, '0')}:${String(rounded % 60).padStart(2, '0')}`;
     }
 </script>
+
+<svelte:window ononline={retryFailedPreview} />
 
 <svelte:head>
     <title>{$_('route-frame-page-title')}</title>

@@ -3,6 +3,7 @@ import { classifyRings, VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import { getFrameTheme } from './themes';
 import { applyFrameMapContrast } from './map-contrast';
+import { fetchFrameTerrainResource } from './terrain-request';
 import type { FrameLayout, FrameMapStyle, FrameTheme } from './types';
 
 export const FRAME_MAP_ATTRIBUTION = '© OpenMapTiles · © OpenStreetMap contributors (ODbL)';
@@ -176,34 +177,35 @@ function aborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw signal.reason ?? new DOMException('Map rendering aborted', 'AbortError');
 }
 
-async function fetchMapResource(url: string, signal?: AbortSignal): Promise<Response> {
-    aborted(signal);
-    const controller = new AbortController();
-    const forwardAbort = () => controller.abort(signal?.reason);
-    signal?.addEventListener('abort', forwardAbort, { once: true });
-    const timeout = setTimeout(() => controller.abort(new DOMException('Map request timed out', 'TimeoutError')), 25_000);
-    try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error(`Map request failed: ${response.status}`);
-        // Consume the body before releasing the timeout and external cancellation.
-        const bytes = await response.arrayBuffer();
-        return new Response(bytes, { headers: response.headers });
-    } finally {
-        clearTimeout(timeout);
-        signal?.removeEventListener('abort', forwardAbort);
-    }
+async function fetchMapResource(url: string, signal?: AbortSignal, cache?: RequestCache): Promise<Response> {
+    return fetchFrameTerrainResource(url, { signal, cache, timeoutMs: 25_000 });
 }
 
 let templateCache: { value: string; expiresAt: number } | null = null;
+let templateRevision = 0;
+let reloadTemplate = false;
+
+/** Refresh versioned source URLs on retry while keeping successfully decoded tiles. */
+export function resetFrameMapFailures(): void {
+    templateCache = null;
+    templateRevision++;
+    reloadTemplate = true;
+}
+
 async function getTileTemplate(signal?: AbortSignal): Promise<string> {
     if (templateCache && templateCache.expiresAt > Date.now()) return templateCache.value;
-    const response = await fetchMapResource(TILE_JSON_URL, signal);
+    const revision = templateRevision;
+    const response = await fetchMapResource(TILE_JSON_URL, signal, reloadTemplate ? 'reload' : undefined);
     const tileJSON = await response.json();
     const template = tileJSON.tiles?.[0];
     if (typeof template !== 'string' || !template.startsWith('https://tiles.openfreemap.org/') || !['{z}', '{x}', '{y}'].every((token) => template.includes(token))) {
         throw new Error('Invalid OpenFreeMap tile metadata');
     }
-    templateCache = { value: template, expiresAt: Date.now() + 60 * 60 * 1000 };
+    aborted(signal);
+    if (revision === templateRevision) {
+        templateCache = { value: template, expiresAt: Date.now() + 60 * 60 * 1000 };
+        reloadTemplate = false;
+    }
     return template;
 }
 
