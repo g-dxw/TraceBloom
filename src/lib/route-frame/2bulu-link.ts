@@ -10,29 +10,38 @@ export function parse2buluTrackLink(input: string): string | null {
     const links = input.match(/https?:\/\/[^\s<>"'`，。！？；、（）【】]+/gi) ?? [];
     for (const link of links) {
         try {
-            const url = new URL(link.replace(/[),;.!?]+$/, ''));
-            if (!['http:', 'https:'].includes(url.protocol)
-                || !['2bulu.com', 'www.2bulu.com'].includes(url.hostname)
-                || url.username || url.password || url.port
-                || /%(?![\da-f]{2})/i.test(url.href)) continue;
-            const pathId = /^\/track\/t-[\w%+=.-]{1,512}\.htm$/.test(url.pathname);
-            if (!pathId && !TRACK_PATHS.has(url.pathname)) continue;
-            const ids = new URLSearchParams();
+            // Public share links have a deliberately small grammar. Avoid DOM URL
+            // constructors so the identical validator also runs inside WeChat.
+            const source = link.replace(/[),;.!?]+$/, '');
+            const parts = source.match(/^https?:\/\/(2bulu\.com|www\.2bulu\.com)(\/[^?#]*)?(?:\?([^#]*))?(?:#.*)?$/i);
+            if (!parts || /[\\\s]/.test(source) || /%(?![\da-f]{2})/i.test(source)) continue;
+            const host = parts[1].toLowerCase(), pathname = parts[2] ?? '/';
+            const pathId = /^\/track\/t-[\w%+=.-]{1,512}\.htm$/.test(pathname);
+            if (!pathId && !TRACK_PATHS.has(pathname)) continue;
+            const values = new Map<string, string[]>();
+            for (const entry of (parts[3] ?? '').split('&')) {
+                const delimiter = entry.indexOf('=');
+                const rawKey = delimiter < 0 ? entry : entry.slice(0, delimiter);
+                let key: string;
+                try { key = decodeURIComponent(rawKey.replace(/\+/g, ' ')); }
+                catch { continue; }
+                if (key !== 'trackId' && key !== 'trackIdStr') continue;
+                const value = decodeURIComponent((delimiter < 0 ? '' : entry.slice(delimiter + 1)).replace(/\+/g, ' '));
+                values.set(key, [...(values.get(key) ?? []), value]);
+            }
+            const ids: string[] = [];
             let invalidId = false;
             for (const key of ['trackId', 'trackIdStr']) {
-                const values = url.searchParams.getAll(key);
-                if (values.length > 1) { invalidId = true; break; }
-                const value = values[0];
+                const entries = values.get(key) ?? [];
+                if (entries.length > 1) { invalidId = true; break; }
+                const value = entries[0];
                 if (value !== undefined) {
                     if (!/^[\w+/%=-]{1,512}$/.test(value)) { invalidId = true; break; }
-                    ids.set(key, value);
+                    ids.push(`${key}=${encodeURIComponent(value)}`);
                 }
             }
-            if (invalidId || (!pathId && ids.size === 0)) continue;
-            url.protocol = 'https:';
-            url.hash = '';
-            url.search = ids.toString();
-            return url.href;
+            if (invalidId || (!pathId && ids.length === 0)) continue;
+            return `https://${host}${pathname}${ids.length ? `?${ids.join('&')}` : ''}`;
         } catch {
             // Other URLs in a copied share message may not be track links.
         }

@@ -2,7 +2,7 @@ import { DOMParser, type Element as XmlElement } from '@xmldom/xmldom';
 import gulangyuDefault from './gulangyu-default.json';
 import { computeFrameTrackStatistics } from './metrics';
 import { getFramePosterCanvasLayout } from './canvas';
-import type { FrameComposition, FrameLayout, FramePoint, FramePosterRatio, FrameSize, FrameTrack } from './types';
+import type { FrameComposition, FrameLayout, FramePoint, FramePosterRatio, FrameSize, FrameTrack, FrameTrackWaypoint } from './types';
 
 const MAX_POINTS = 50_000;
 const EARTH_RADIUS_M = 6_371_008.8;
@@ -145,6 +145,26 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
     };
     let name = fallbackName;
     const measurements: FileMeasurements = {};
+    const rawWaypoints: FrameTrackWaypoint[] = [];
+    const addRawWaypoint = (wptName: string, latText: string | null, lonText: string | null, eleText: string) => {
+        const cleaned = wptName.trim().slice(0, 40);
+        if (!cleaned) return;
+        const lat = numberOf(latText);
+        const lon = numberOf(lonText);
+        if (lat === null || lon === null || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+        const normalizedName = cleaned.toLowerCase();
+        const duplicate = rawWaypoints.some(
+            (existing) => existing.name.toLowerCase() === normalizedName && frameDistanceMeters(existing, { lat, lon }) < 30,
+        );
+        if (duplicate) return;
+        const ele = numberOf(eleText);
+        rawWaypoints.push({
+            name: cleaned,
+            lat,
+            lon,
+            elevation: ele !== null && ele >= -12_000 && ele <= 10_000 ? ele : null,
+        });
+    };
     if (root.localName === 'gpx') {
         const tracks = children(root, 'trk');
         // GPX has no standard activity timer. Accept explicitly named moving-time
@@ -192,6 +212,9 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
                 segments.push(segment);
                 name = textOf(child(route, 'name')) || name;
             }
+        }
+        for (const wpt of children(root, 'wpt')) {
+            addRawWaypoint(textOf(child(wpt, 'name')), wpt.getAttribute('lat'), wpt.getAttribute('lon'), textOf(child(wpt, 'ele')));
         }
     } else if (root.localName === 'TrainingCenterDatabase') {
         // Select schema paths explicitly. Courses may coexist with Activities;
@@ -288,7 +311,19 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
                 } else if (element.localName === 'Placemark') {
                     const previousCount = count;
                     geometry(element);
-                    if (count > previousCount) trackName ||= textOf(child(element, 'name'));
+                    const placemarkName = textOf(child(element, 'name'));
+                    if (count > previousCount) {
+                        trackName ||= placemarkName;
+                    } else if (placemarkName) {
+                        const pointEl = child(element, 'Point');
+                        const coords = pointEl ? textOf(child(pointEl, 'coordinates')) : '';
+                        if (coords) {
+                            const values = coords.replace(/\s*,\s*/g, ',').split(/\s+/)[0]?.split(',') ?? [];
+                            if (values.length >= 2 && values.length <= 3) {
+                                addRawWaypoint(placemarkName, values[1], values[0], values[2] ?? '');
+                            }
+                        }
+                    }
                 }
             }
         };
@@ -305,7 +340,8 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
     } else {
         throw new Error('FRAME_UNSUPPORTED_FORMAT');
     }
-    return { ...buildTrack(name, segments), ...measurements };
+    const built = { ...buildTrack(name, segments), ...measurements };
+    return rawWaypoints.length ? { ...built, waypoints: rawWaypoints } : built;
 }
 
 /** User-selected Gulangyu activity, prepared once so the default needs no DEM request. */
@@ -348,11 +384,17 @@ export function getFrameLayout(track: FrameTrack, size: FrameSize, composition: 
 }
 
 /** Ratio-based posters share map projection while retaining independent typography regions. */
-export function getPosterLayout(track: FrameTrack, ratio: FramePosterRatio, composition: FrameComposition = 'classic', showStats = true): FrameLayout {
-    return projectFrameLayout(track, getFramePosterCanvasLayout(ratio, composition, showStats));
+export function getPosterLayout(
+    track: FrameTrack,
+    ratio: FramePosterRatio,
+    composition: FrameComposition = 'classic',
+    showStats = true,
+    layoutMode: 'auto' | 'stacked' | 'split' = 'auto',
+): FrameLayout {
+    return projectFrameLayout(track, getFramePosterCanvasLayout(ratio, composition, showStats, layoutMode));
 }
 
-function projectFrameLayout(track: FrameTrack, canvas: Pick<FrameLayout, 'width' | 'height' | 'mapRect' | 'poster'>): FrameLayout {
+export function projectFrameLayout(track: FrameTrack, canvas: Pick<FrameLayout, 'width' | 'height' | 'mapRect' | 'poster'>): FrameLayout {
     const { mapRect } = canvas;
     const points = track.segments.flat();
     if (!points.length) throw new Error('FRAME_NO_POINTS');

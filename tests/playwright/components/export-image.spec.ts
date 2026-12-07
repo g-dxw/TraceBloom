@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { expect, test, type Page } from '../fixtures';
 
+const { readPsd } = createRequire(import.meta.url)('ag-psd') as typeof import('ag-psd');
 const baseURL = process.env.TRACEBLOOM_TEST_BASE_URL ?? 'http://127.0.0.1:5180';
 const vectorTile = readFileSync(new URL('../../../static/route-frame/maps/gulangyu/14-13565-7044.pbf', import.meta.url));
 const wechatUserAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.62';
@@ -92,6 +94,126 @@ test('automatically dismisses successful downloads and gives a new export its ow
     await expect(notice).toBeHidden();
 });
 
+test('exports a layered 300 dpi PSD with named groups, waypoints, and embedded blueprint XMP', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openStudio(page);
+    const pending = page.waitForEvent('download');
+    await page.getByTestId('export-psd').click();
+    const download = await pending;
+    expect(await download.failure()).toBeNull();
+    expect(download.suggestedFilename()).toMatch(/-300dpi\.psd$/);
+    const filePath = await download.path();
+    expect(filePath).not.toBeNull();
+
+    const buffer = await readFile(filePath!);
+    expect(buffer.subarray(0, 4).toString('ascii')).toBe('8BPS');
+    expect(buffer.length).toBeGreaterThan(20_000);
+
+    const parsed = readPsd(buffer, {
+        skipLayerImageData: true,
+        skipCompositeImageData: true,
+        skipThumbnail: true,
+    });
+    expect([parsed.width, parsed.height]).toEqual([1200, 1800]);
+    expect(parsed.imageResources?.resolutionInfo?.horizontalResolution).toBe(300);
+    expect(parsed.imageResources?.resolutionInfo?.verticalResolution).toBe(300);
+
+    const groupNames = parsed.children?.map(group => group.name) ?? [];
+    expect(groupNames).toContain('01_Background');
+    expect(groupNames).toContain('03_Route');
+    expect(groupNames).toContain('04_Waypoints');
+    expect(groupNames).toContain('05_Typography');
+
+    const bgLayers = parsed.children?.find(g => g.name === '01_Background')?.children?.map(l => l.name) ?? [];
+    expect(bgLayers).toContain('Paper');
+    const wpLayers = parsed.children?.find(g => g.name === '04_Waypoints')?.children?.map(l => l.name) ?? [];
+    expect(wpLayers.length).toBeGreaterThan(0);
+    expect(wpLayers[0]).toMatch(/^WP_01_/);
+
+    const xmp = parsed.imageResources?.xmpMetadata ?? '';
+    expect(xmp).toContain('<tracebloom:blueprint>');
+
+    const notice = page.getByTestId('export-notice');
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('PSD');
+});
+
+test('preserves landmark categories and color in the preview, PNG and layered PSD', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    type LandmarkPaint = { text: string; color: string | CanvasGradient | CanvasPattern };
+    await page.addInitScript(() => {
+        const state = window as Window & { landmarkText?: LandmarkPaint[] };
+        state.landmarkText = [];
+        const fillText = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+            if (this.strokeStyle === '#20252b' || this.strokeStyle === '#f7f5ee') state.landmarkText!.push({ text, color: this.fillStyle });
+            return fillText.call(this, text, ...args);
+        };
+    });
+    await openStudio(page);
+
+    const switchControl = page.getByRole('switch', { name: '地标名称' });
+    const preview = page.getByTestId('poster-preview');
+    const labels = () => page.evaluate(() => (window as Window & { landmarkText?: LandmarkPaint[] }).landmarkText!.splice(0));
+    const changeAndWait = async (change: () => Promise<void>) => {
+        const before = await preview.getAttribute('src');
+        await labels();
+        await change();
+        await expect(preview).not.toHaveAttribute('src', before!);
+        await expect(page.getByTestId('route-frame-studio')).toHaveAttribute('data-ready', 'true');
+        return labels();
+    };
+
+    await expect(switchControl).not.toBeChecked();
+    expect(await labels()).toEqual([]);
+    const defaultLabels = await changeAndWait(() => switchControl.click());
+    expect(defaultLabels).toContainEqual({ text: '日光岩', color: '#aeb7bd' });
+    for (const category of ['water', 'places', 'attractions']) {
+        await page.getByTestId(`map-landmark-category-${category}`).click();
+    }
+    await expect(page.getByTestId('route-frame-studio')).toHaveAttribute('data-ready', 'true');
+    await expect(page.getByTestId('map-landmark-category-terrain')).toHaveAttribute('aria-pressed', 'true');
+
+    expect(await changeAndWait(() => switchControl.click())).toEqual([]);
+    const selected = (await changeAndWait(() => switchControl.click())).map(item => item.text);
+    expect(selected).toContain('龙头山');
+    expect(selected).not.toContain('日光岩');
+    expect(new Set(selected).size).toBe(selected.length);
+
+    const color = page.getByLabel('地标颜色', { exact: true });
+    const resetColor = page.getByRole('button', { name: '恢复默认地标颜色' });
+    await expect(color).toHaveValue('#aeb7bd');
+    await expect(resetColor).toBeDisabled();
+    const customLabels = selected.map(text => ({ text, color: '#7fe2c3' }));
+    expect(await changeAndWait(() => color.fill('#7fe2c3'))).toEqual(customLabels);
+
+    const pngPending = page.waitForEvent('download');
+    await page.getByTestId('export-poster').click();
+    const png = await pngPending;
+    expect(await png.failure()).toBeNull();
+    expectPrintablePng(await readFile((await png.path())!), 1200, 1800);
+    expect(await labels()).toEqual(customLabels);
+
+    const psdPending = page.waitForEvent('download');
+    await page.getByTestId('export-psd').click();
+    const psd = await psdPending;
+    expect(await psd.failure()).toBeNull();
+    const document = readPsd(await readFile((await psd.path())!), {
+        skipLayerImageData: true,
+        skipCompositeImageData: true,
+        skipThumbnail: true,
+    });
+    const group = document.children?.find(layer => layer.name === '02_Map_Landmarks');
+    expect(group?.children?.map(layer => layer.name)).toEqual(['Map_Landmarks']);
+    expect(await labels()).toEqual(customLabels);
+
+    expect(await changeAndWait(() => resetColor.click())).toEqual(selected.map(text => ({ text, color: '#aeb7bd' })));
+    await expect(resetColor).toBeDisabled();
+    const lightThemeLabels = await changeAndWait(() => page.getByTestId('theme-alpine').click());
+    await expect(color).toHaveValue('#626e77');
+    expect(lightThemeLabels).toContainEqual({ text: '龙头山', color: '#626e77' });
+});
+
 test.describe('WeChat image saving', () => {
     test.use({ userAgent: wechatUserAgent, isMobile: true, hasTouch: true, viewport: { width: 375, height: 812 } });
 
@@ -121,7 +243,7 @@ test.describe('WeChat image saving', () => {
         await expect(page.getByTestId('mobile-download')).toBeEnabled();
         await expect(page.getByTestId('mobile-download')).toBeFocused();
 
-        await page.getByTestId('mobile-tool-source').click();
+        await page.getByTestId('mobile-tool-typography').click();
         await page.getByTestId('frame-title').fill('微信内再次生成的作品');
         await page.getByTestId('mobile-settings-close').click();
         await expect(page.getByTestId('mobile-download')).toBeEnabled();

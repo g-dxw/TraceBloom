@@ -3,6 +3,7 @@ import { classifyRings, VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import { getFrameTheme } from './themes';
 import { applyFrameMapContrast } from './map-contrast';
+import { decodeFrameTileLandmarks, type FrameMapLandmark, type FrameTileLandmark } from './map-landmarks';
 import { fetchFrameTerrainResource } from './terrain-request';
 import type { FrameLayout, FrameMapStyle, FrameTheme } from './types';
 
@@ -47,6 +48,7 @@ export interface FrameVectorMapResult {
     source: 'openfreemap' | 'bundled';
     zoom: number;
     tiles: number;
+    landmarks?: FrameMapLandmark[];
 }
 
 export function getFrameMapStyle(theme: FrameTheme, mapContrast?: number): FrameMapStyle {
@@ -61,7 +63,7 @@ const urbanClasses = new Set(['residential', 'commercial', 'industrial', 'retail
 const greenClasses = new Set(['cemetery', 'pitch', 'playground', 'stadium', 'grass', 'wetland', 'park', 'nature_reserve', 'golf_course']);
 const waterwayClasses = new Set(['river', 'stream', 'canal', 'ditch', 'drain']);
 
-/** OpenMapTiles schema classification; labels and unrelated point layers are deliberately omitted. */
+/** Classifies the lines and polygons used by the OpenMapTiles base map. */
 export function classifyFrameMapFeature(
     layer: string,
     properties: MapProperties,
@@ -92,12 +94,20 @@ export function classifyFrameMapFeature(
     return null;
 }
 
-/** Retains all polygon rings so lakes, courtyards, and islands keep their holes. */
-export function decodeFrameMapTile(data: ArrayBuffer | Uint8Array): FrameMapFeature[] {
+function readFrameMapTile(data: ArrayBuffer | Uint8Array): VectorTile {
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     if (!bytes.byteLength) throw new Error('Empty map tile');
     const tile = new VectorTile(new PbfReader(bytes));
     if (!Object.keys(tile.layers).length) throw new Error('Map tile has no vector layers');
+    return tile;
+}
+
+export function decodeFrameMapTile(data: ArrayBuffer | Uint8Array): FrameMapFeature[] {
+    return decodeFrameMapFeatures(readFrameMapTile(data));
+}
+
+/** Retains all polygon rings so lakes, courtyards, and islands keep their holes. */
+function decodeFrameMapFeatures(tile: VectorTile): FrameMapFeature[] {
     const features: FrameMapFeature[] = [];
     for (const [layerName, layer] of Object.entries(tile.layers)) {
         for (let index = 0; index < layer.length; index++) {
@@ -209,9 +219,15 @@ async function getTileTemplate(signal?: AbortSignal): Promise<string> {
     return template;
 }
 
-const tileCache = new Map<string, { features: FrameMapFeature[]; points: number }>();
+interface DecodedFrameMapTile {
+    features: FrameMapFeature[];
+    landmarks: FrameTileLandmark[];
+    points: number;
+}
+
+const tileCache = new Map<string, DecodedFrameMapTile>();
 let cachedPointCount = 0;
-async function loadMapTile(tile: FrameMapTile, source: FrameMapPlan['source'], template: string, signal?: AbortSignal): Promise<FrameMapFeature[]> {
+async function loadMapTile(tile: FrameMapTile, source: FrameMapPlan['source'], template: string, signal?: AbortSignal): Promise<DecodedFrameMapTile> {
     const url = source === 'bundled'
         ? `${base}/route-frame/maps/gulangyu/${tile.z}-${tile.wrappedX}-${tile.y}.pbf`
         : template.replace('{z}', String(tile.z)).replace('{x}', String(tile.wrappedX)).replace('{y}', String(tile.y));
@@ -219,17 +235,20 @@ async function loadMapTile(tile: FrameMapTile, source: FrameMapPlan['source'], t
     if (cached) {
         tileCache.delete(url);
         tileCache.set(url, cached);
-        return cached.features;
+        return cached;
     }
     const response = await fetchMapResource(url, signal);
-    const features = decodeFrameMapTile(await response.arrayBuffer());
+    const vectorTile = readFrameMapTile(await response.arrayBuffer());
+    const features = decodeFrameMapFeatures(vectorTile);
+    const landmarks = decodeFrameTileLandmarks(vectorTile);
     aborted(signal);
-    const points = features.reduce((sum, feature) => sum + feature.paths.reduce((count, path) => count + path.length, 0), 0);
+    const points = features.reduce((sum, feature) => sum + feature.paths.reduce((count, path) => count + path.length, 0), landmarks.length);
+    const decoded = { features, landmarks, points };
     if (points <= MAX_CACHED_POINTS) {
         const previous = tileCache.get(url);
         if (previous) cachedPointCount -= previous.points;
         tileCache.delete(url);
-        tileCache.set(url, { features, points });
+        tileCache.set(url, decoded);
         cachedPointCount += points;
         while (tileCache.size && (tileCache.size > MAX_CACHED_TILES || cachedPointCount > MAX_CACHED_POINTS)) {
             const oldest = tileCache.keys().next().value!;
@@ -237,7 +256,7 @@ async function loadMapTile(tile: FrameMapTile, source: FrameMapPlan['source'], t
             tileCache.delete(oldest);
         }
     }
-    return features;
+    return decoded;
 }
 
 const layerOrder = [
@@ -251,7 +270,12 @@ export async function drawFrameVectorMap(
     ctx: CanvasRenderingContext2D,
     layout: FrameLayout,
     theme: FrameTheme,
-    options: { signal?: AbortSignal; mapContrast?: number; onStatus?: (status: 'loading' | 'ready' | 'unavailable') => void } = {},
+    options: {
+        signal?: AbortSignal;
+        mapContrast?: number;
+        includeLandmarks?: boolean;
+        onStatus?: (status: 'loading' | 'ready' | 'unavailable') => void;
+    } = {},
 ): Promise<FrameVectorMapResult> {
     const featureCounts: FrameVectorMapResult['featureCounts'] = { land: 0, water: 0, waterway: 0, building: 0, road: 0, rail: 0 };
     let plan: FrameMapPlan | undefined;
@@ -261,22 +285,34 @@ export async function drawFrameVectorMap(
         plan = getFrameMapPlan(layout);
         if (!plan.tiles.length) throw new Error('Map viewport is outside the supported tile world');
         const template = plan.source === 'bundled' ? '' : await getTileTemplate(options.signal);
-        const loaded: Array<{ tile: FrameMapTile; features: FrameMapFeature[] }> = new Array(plan.tiles.length);
+        const loaded: DecodedFrameMapTile[] = new Array(plan.tiles.length);
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(6, plan.tiles.length) }, async () => {
             while (next < plan!.tiles.length) {
                 const index = next++;
                 const tile = plan!.tiles[index];
-                loaded[index] = { tile, features: await loadMapTile(tile, plan!.source, template, options.signal) };
+                loaded[index] = await loadMapTile(tile, plan!.source, template, options.signal);
             }
         }));
         aborted(options.signal);
         const groups = new Map<string, Array<{ tile: FrameMapTile; feature: FrameMapFeature }>>();
-        for (const { tile, features } of loaded) {
+        const landmarks: FrameMapLandmark[] | undefined = options.includeLandmarks ? [] : undefined;
+        const { x, y, width, height } = layout.mapRect;
+        for (const [index, decoded] of loaded.entries()) {
+            const tile = plan.tiles[index];
+            const { features, landmarks: tileLandmarks } = decoded;
+            if (landmarks) {
+                for (const landmark of tileLandmarks) {
+                    const point = projectFrameMapPoint(landmark.point, tile, plan, layout);
+                    if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height) {
+                        landmarks.push({ ...landmark, point });
+                    }
+                }
+            }
             for (const feature of features) {
                 const topLeft = projectFrameMapPoint({ x: feature.bounds.left, y: feature.bounds.top }, tile, plan, layout);
                 const bottomRight = projectFrameMapPoint({ x: feature.bounds.right, y: feature.bounds.bottom }, tile, plan, layout);
-                if (bottomRight.x < layout.mapRect.x || bottomRight.y < layout.mapRect.y || topLeft.x > layout.mapRect.x + layout.mapRect.width || topLeft.y > layout.mapRect.y + layout.mapRect.height) continue;
+                if (bottomRight.x < x || bottomRight.y < y || topLeft.x > x + width || topLeft.y > y + height) continue;
                 const key = `${feature.kind}:${feature.className}`;
                 if (!groups.has(key)) groups.set(key, []);
                 groups.get(key)!.push({ tile, feature });
@@ -290,10 +326,10 @@ export async function drawFrameVectorMap(
         ctx.save();
         try {
             ctx.beginPath();
-            ctx.rect(layout.mapRect.x, layout.mapRect.y, layout.mapRect.width, layout.mapRect.height);
+            ctx.rect(x, y, width, height);
             ctx.clip();
             ctx.fillStyle = style.background;
-            ctx.fillRect(layout.mapRect.x, layout.mapRect.y, layout.mapRect.width, layout.mapRect.height);
+            ctx.fillRect(x, y, width, height);
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
             for (const key of layerOrder) {
@@ -327,7 +363,10 @@ export async function drawFrameVectorMap(
             ctx.restore();
         }
         options.onStatus?.('ready');
-        return { status: 'ready', featureCount, featureCounts, attribution: FRAME_MAP_ATTRIBUTION, source: plan.source, zoom: plan.zoom, tiles: plan.tiles.length };
+        return {
+            status: 'ready', featureCount, featureCounts, attribution: FRAME_MAP_ATTRIBUTION,
+            source: plan.source, zoom: plan.zoom, tiles: plan.tiles.length, ...(landmarks ? { landmarks } : {}),
+        };
     } catch (error) {
         aborted(options.signal);
         options.onStatus?.('unavailable');

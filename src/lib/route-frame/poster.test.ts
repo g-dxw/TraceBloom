@@ -933,6 +933,29 @@ describe('frame poster geometry and geographic composition', () => {
             }
         }
     });
+
+    it('blends map and photo layers together using their independent opacity sliders', async () => {
+        vi.stubGlobal('Image', class {
+            naturalWidth = 1200; naturalHeight = 1800;
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            set src(value: string) { if (value) queueMicrotask(() => this.onload?.()); }
+        });
+        const fixture = canvasFixture();
+        const design: FrameDesign = {
+            ...plainDesign,
+            posterRatio: '2:3',
+            showMap: true,
+            mapStyle: 'vector',
+            mapOpacity: 70,
+            photoDataUrl: 'data:image/png;base64,cGhvdG8=',
+            photoSaturation: 100,
+            photoOpacity: 45,
+        };
+        const context = fixture.contextFor(await renderFramePoster(createSampleTrack(), design, { includeTypography: false, includeRoute: false }));
+        expect(drawFrameVectorMap).toHaveBeenCalledTimes(1);
+        expect(context.drawImageAlphas).toEqual([0.7, 0.45]);
+    });
 });
 
 describe('PNG print metadata', () => {

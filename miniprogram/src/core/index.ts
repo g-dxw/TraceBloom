@@ -5,16 +5,18 @@ import { simplifyFrameDisplayTrack } from '../../../src/lib/route-frame/display'
 import { renderFramePoster } from '../../../src/lib/route-frame/poster';
 import { formatFrameJourneySubtitle, getFrameJourneyDates } from '../../../src/lib/route-frame/journey';
 import type { FrameDesign, FramePosterOptions, FrameTrack } from '../../../src/lib/route-frame/types';
-import { readMiniappFileBytes } from './runtime';
+import { loadMiniappDisplayFont, readMiniappFileBytes } from './runtime';
 import { MiniappTextDecoder } from './utf8';
 
-export { configureMiniappRuntime } from './runtime';
+export { configureMiniappRuntime, loadMiniappDisplayFont } from './runtime';
 export { MiniappAbortController as AbortController } from './primitives';
 export type { MiniappWxApi, MiniappCanvas } from './runtime';
 export { createSampleTrack, getFrameDisplayDurationSeconds } from '../../../src/lib/route-frame/track';
 export { getFrameTheme, FRAME_THEMES, CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, FRAME_COMPOSITIONS } from '../../../src/lib/route-frame/themes';
 export { FRAME_POSTER_PRESETS, getFramePosterPixelDimensions } from '../../../src/lib/route-frame/canvas';
 export { resetFrameTerrainFailures } from '../../../src/lib/route-frame/contours';
+export { importMiniappTrackLink, resolveMiniappJourneyLocation } from './services';
+export { createMiniappFrameScene } from './frame-scene';
 export type * from '../../../src/lib/route-frame/types';
 
 export async function readMiniappTrackFile(file: { name: string; path: string; size: number }, signal?: AbortSignal): Promise<FrameTrack> {
@@ -54,6 +56,7 @@ export function createMiniappDesign(track?: FrameTrack): FrameDesign {
 }
 
 export async function renderMiniappPoster(track: FrameTrack, design: FrameDesign, options: FramePosterOptions = {}): Promise<HTMLCanvasElement> {
+    await loadMiniappDisplayFont(options.signal);
     return renderFramePoster(track, { ...design, posterRatio: design.posterRatio ?? '2:3', mapStyle: 'vector' }, {
         outputLongEdge: 1800, language: 'zh', ...options,
     });

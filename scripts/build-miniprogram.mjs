@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { writeMiniappAssets } from './miniapp-assets.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const miniapp = path.join(root, 'miniprogram');
@@ -74,7 +75,10 @@ async function compile() {
         platform: 'browser', format: 'cjs', target: ['es2020'], minify: true,
         sourcemap: false, legalComments: 'eof', metafile: true,
         inject: [path.join(source, 'core/browser-globals.ts')],
-        alias: { '$lib': path.join(root, 'src/lib'), '$app/paths': path.join(source, 'core/app-paths.ts') },
+        // Native WeChat exposes WebGL1 on devices where the H5 renderer's
+        // WebGL2 context is unavailable. Use the last compatible renderer only
+        // inside this bundle, including its shared geometry constructors.
+        alias: { three: 'three-miniapp', '$lib': path.join(root, 'src/lib'), '$app/paths': path.join(source, 'core/app-paths.ts') },
         define: { 'process.env.NODE_ENV': '"production"' },
     });
     for (const file of await filesIn(source)) {
@@ -83,6 +87,7 @@ async function compile() {
         await mkdir(path.dirname(destination), { recursive: true });
         await cp(file, destination);
     }
+    await writeMiniappAssets(root, output);
     const outputFiles = await filesIn(output);
     const bytes = (await Promise.all(outputFiles.map(async file => (await stat(file)).size))).reduce((a, b) => a + b, 0);
     // Leave room for the WeChat compiler and its generated metadata in the 2 MiB main package.
@@ -109,7 +114,7 @@ if (watch) {
             if (queued) { queued = false; void rebuild(); }
         }
     };
-    for (const directory of [source, path.join(root, 'src/lib/route-frame'), path.join(root, 'src/lib/models')]) {
+    for (const directory of [source, path.join(root, 'src/lib/route-frame'), path.join(root, 'src/lib/models'), path.join(root, 'src/css')]) {
         watchFiles(directory, { recursive: true }, () => { clearTimeout(pending); pending = setTimeout(rebuild, 180); });
     }
     console.log('Watching mini program sources. Open the miniprogram directory in WeChat DevTools.');

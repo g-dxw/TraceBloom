@@ -44,12 +44,18 @@ async function openSource(page: Page) {
     await expect(page.getByTestId('track-link')).toBeVisible();
 }
 
+async function expectImportedSummary(page: Page) {
+    const summary = page.getByTestId('track-summary');
+    await expect(summary).toContainText(name);
+    await expect(summary).toContainText('12');
+    await expect(summary).toContainText('0:01:05');
+    // The established statistics filter accumulates this fixture as 40 metres.
+    await expect(summary).toContainText('40');
+}
+
 async function expectImported(page: Page) {
     await expect(page.getByTestId('frame-title')).toHaveValue(name);
-    await expect(page.getByTestId('track-summary')).toContainText('12');
-    await expect(page.getByTestId('track-summary')).toContainText('0:01:05');
-    // The established statistics filter accumulates this fixture as 40 metres.
-    await expect(page.getByTestId('track-summary')).toContainText('40');
+    await expectImportedSummary(page);
 }
 
 test('imports a pasted share message with Enter and preserves source moving time and elevation', async ({ page }) => {
@@ -192,7 +198,7 @@ test('offers the same import flow in the mobile source sheet without horizontal 
     await expect(page.getByTestId('track-link')).toHaveAccessibleName(/2bulu/i);
     await page.getByTestId('track-link').fill(trackUrl);
     await page.getByTestId('import-track-link').click();
-    await expectImported(page);
+    await expectImportedSummary(page);
     await expect(page.getByTestId('track-summary')).toContainText('12 track points');
     const controls = [page.getByTestId('track-link'), page.getByTestId('import-track-link')];
     for (const control of controls) {
@@ -204,4 +210,8 @@ test('offers the same import flow in the mobile source sheet without horizontal 
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('mobile-2bulu-import.png'), fullPage: true });
+
+    await page.getByTestId('mobile-settings-close').click();
+    await page.getByTestId('mobile-tool-typography').click();
+    await expect(page.getByTestId('frame-title')).toHaveValue(name);
 });

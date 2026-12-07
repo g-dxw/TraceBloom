@@ -168,6 +168,28 @@ describe('map semantics and drawing', () => {
         expect(enhanced.strokeStyle).not.toBe(ctx.strokeStyle);
     });
 
+    it('projects named landmarks from the same cached tiles when enabled', async () => {
+        vi.resetModules();
+        const { drawFrameVectorMap: draw } = await import('./map');
+        const fetchMock = vi.fn(async (url: string) => new Response(tileData(url.split('/').at(-1)!)));
+        vi.stubGlobal('fetch', fetchMock);
+        const paper = layout();
+        const withoutLandmarks = await draw(context(), paper, 'midnight');
+        expect(withoutLandmarks.status).toBe('ready');
+        expect(withoutLandmarks).not.toHaveProperty('landmarks');
+        const fetchedTiles = fetchMock.mock.calls.length;
+        expect(fetchedTiles).toBe(withoutLandmarks.tiles);
+
+        const withLandmarks = await draw(context(), paper, 'midnight', { includeLandmarks: true });
+        expect(withLandmarks.status).toBe('ready');
+        expect(withLandmarks.featureCounts).toEqual(withoutLandmarks.featureCounts);
+        expect(fetchMock).toHaveBeenCalledTimes(fetchedTiles);
+        expect(withLandmarks.landmarks?.some(({ names }) => Object.values(names).includes('日光岩'))).toBe(true);
+        expect(withLandmarks.landmarks?.every(({ point }) => (
+            point.x >= 0 && point.x <= paper.width && point.y >= 0 && point.y <= paper.height
+        ))).toBe(true);
+    });
+
     it('propagates cancellation without marking it as a provider failure', async () => {
         const fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);

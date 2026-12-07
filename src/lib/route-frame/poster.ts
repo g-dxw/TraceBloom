@@ -1,14 +1,20 @@
 import { getFrameTypographyLabels } from '$lib/i18n/route-frame-typography';
 import { drawFrameVectorMap } from './map';
+import { DEFAULT_FRAME_MAP_LANDMARK_CATEGORIES, drawFrameMapLandmarks, getFrameMapLandmarkDefaultColor, type FrameMapLandmark } from './map-landmarks';
 import { drawFrameSatelliteMap } from './satellite';
 import { drawFrameContours, drawFrameTerrainLayer } from './contours';
-import { frameDistanceMeters, getFrameDisplayDurationSeconds, getFrameLayout, getPosterLayout } from './track';
-import { FRAME_POSTER_DEFAULT_LONG_EDGE, getFramePosterPixelDimensions, type FramePosterLayoutMetadata } from './canvas';
+import { frameDistanceMeters, getFrameLayout, getPosterLayout } from './track';
+import { FRAME_POSTER_DEFAULT_LONG_EDGE, getFramePosterDimensions, getFramePosterPixelDimensions, type FramePosterLayoutMetadata } from './canvas';
 import { getFrameTheme } from './themes';
-import type { FrameComposition, FrameDesign, FrameLayout, FramePalette, FramePosterOptions, FrameTheme, FrameTrack } from './types';
+import { FRAME_DISPLAY_FONT_FAMILY, FRAME_DISPLAY_FONT_FILE } from './display-font';
+import { buildFrameStatCatalog, getOverlayHudLayoutMetrics, getOverlayRouteLayout, normalizeFrameVisibleStats, resolvePosterAppearance, type ResolvedOverlayOptions } from './overlay';
+import { drawOutdoorOverlayRoute } from './route-overlay';
+import { drawDifficultyStarBadge, drawOutdoorOverlayHud, drawOutdoorOverlayScrim, resolveEditorialTypographyPalette, resolveOutdoorOverlayLightInk } from './overlay-hud';
+import { drawRouteWaypoints, getAllWaypointScreenGeometries, getBuiltinWaypointDefaultName } from './waypoints';
+import type { FrameComposition, FrameDesign, FrameLayout, FrameMapLandmarkCategory, FramePalette, FramePosterOptions, FrameStatId, FrameTextEffect, FrameTheme, FrameTrack } from './types';
 
 const SYSTEM_FONT = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif';
-const DISPLAY_FONT = `"TraceBloom Frame Display", Impact, "Arial Narrow", ${SYSTEM_FONT}`;
+const DISPLAY_FONT = `"${FRAME_DISPLAY_FONT_FAMILY}", Impact, "Arial Narrow", ${SYSTEM_FONT}`;
 const MONO_FONT = '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
 let fontPromise: Promise<void> | undefined;
 
@@ -24,7 +30,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 async function loadFrameFont(signal?: AbortSignal): Promise<void> {
     if (typeof FontFace !== 'undefined' && document.fonts) {
         fontPromise ??= (async () => {
-            const face = new FontFace('TraceBloom Frame Display', 'url("/fonts/route-frame/BigShoulders-Variable.ttf")', { weight: '100 900', style: 'normal' });
+            const face = new FontFace(FRAME_DISPLAY_FONT_FAMILY, `url("/fonts/route-frame/${FRAME_DISPLAY_FONT_FILE}")`, { weight: '100 900', style: 'normal' });
             const loaded = await face.load();
             document.fonts.add(loaded);
         })().catch(() => { fontPromise = undefined; });
@@ -59,9 +65,15 @@ function rgb(hex: string): number[] {
     return [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16));
 }
 
-function satelliteOpacity(design: FrameDesign): number {
-    const value = design.satelliteOpacity ?? 85;
-    return Math.min(100, Math.max(0, Number.isFinite(value) ? value : 85)) / 100;
+function mapLayerOpacity(design: FrameDesign, palette: FramePalette): number {
+    if (design.mapOpacity !== undefined && Number.isFinite(design.mapOpacity)) {
+        return Math.min(100, Math.max(0, design.mapOpacity)) / 100;
+    }
+    if (design.mapStyle === 'satellite') {
+        const value = design.satelliteOpacity ?? 85;
+        return Math.min(100, Math.max(0, Number.isFinite(value) ? value : 85)) / 100;
+    }
+    return palette.mapOpacity;
 }
 
 function textMaskOpacity(design: FrameDesign): number {
@@ -70,7 +82,58 @@ function textMaskOpacity(design: FrameDesign): number {
 }
 
 function hasSatelliteBackground(design: FrameDesign): boolean {
-    return design.showMap && !design.photoDataUrl && design.mapStyle === 'satellite';
+    return design.showMap && design.mapStyle === 'satellite';
+}
+
+interface EditorialTextEffect {
+    effect: FrameTextEffect;
+    strength: number;
+    isLightInk: boolean;
+    scale: number;
+}
+
+function isLightColor(color: string): boolean {
+    if (/^#[0-9a-f]{6}$/i.test(color)) {
+        const [r, g, b] = rgb(color);
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.5;
+    }
+    return color.startsWith('rgba(255') || color.startsWith('rgb(255');
+}
+
+function paintEditorialGlyph(context: CanvasRenderingContext2D, text: string, x: number, y: number, effect?: EditorialTextEffect): void {
+    if (!effect || effect.effect === 'none' || effect.strength <= 0) {
+        context.fillText(text, x, y);
+        return;
+    }
+    const strength = Math.min(1, Math.max(0, effect.strength / 100));
+    if (effect.effect === 'stroke' && typeof context.strokeText === 'function') {
+        const fontSize = Number(context.font.match(/([\d.]+)px/)?.[1] ?? (6 * effect.scale));
+        context.save();
+        const alpha = 0.25 + 0.65 * strength;
+        context.strokeStyle = effect.isLightInk
+            ? `rgba(10, 14, 20, ${alpha.toFixed(3)})`
+            : `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+        context.lineWidth = Math.max(0.28 * effect.scale, fontSize * (0.04 + 0.1 * strength));
+        context.lineJoin = 'round';
+        context.strokeText(text, x, y);
+        context.restore();
+        context.fillText(text, x, y);
+        return;
+    }
+    if (effect.effect === 'shadow') {
+        context.save();
+        const alpha = 0.22 + 0.62 * strength;
+        context.shadowColor = effect.isLightInk
+            ? `rgba(0, 0, 0, ${alpha.toFixed(3)})`
+            : `rgba(255, 255, 255, ${Math.min(0.92, alpha + 0.1).toFixed(3)})`;
+        context.shadowBlur = (1.1 + 2.6 * strength) * effect.scale;
+        context.shadowOffsetX = 0;
+        context.shadowOffsetY = (0.28 + 0.6 * strength) * effect.scale;
+        context.fillText(text, x, y);
+        context.restore();
+        return;
+    }
+    context.fillText(text, x, y);
 }
 
 /** Adjust the original colours without changing the source image or its alpha. */
@@ -94,16 +157,20 @@ function adjustPhotoSaturation(photo: HTMLImageElement, value = 50): HTMLCanvasE
     return canvas;
 }
 
-async function drawPhotoBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette, signal?: AbortSignal): Promise<void> {
+function photoLayerOpacity(design: FrameDesign): number {
+    const opacity = design.photoOpacity ?? 50;
+    return Math.min(100, Math.max(0, Number.isFinite(opacity) ? opacity : 50)) / 100;
+}
+
+async function drawPhotoBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette, signal?: AbortSignal, ignoreOpacity = false): Promise<void> {
     if (!design.photoDataUrl) return;
     const photo = await loadPhoto(design.photoDataUrl, signal);
     throwIfAborted(signal);
     const adjusted = adjustPhotoSaturation(photo, design.photoSaturation);
     throwIfAborted(signal);
     const zoom = Math.max(layout.width / adjusted.width, layout.height / adjusted.height);
-    const opacity = design.photoOpacity ?? 50;
     context.save();
-    context.globalAlpha = Math.min(100, Math.max(0, Number.isFinite(opacity) ? opacity : 50)) / 100;
+    context.globalAlpha = ignoreOpacity ? 1 : photoLayerOpacity(design);
     context.drawImage(adjusted, (layout.width - adjusted.width * zoom) / 2, (layout.height - adjusted.height * zoom) / 2, adjusted.width * zoom, adjusted.height * zoom);
     context.restore();
 }
@@ -139,20 +206,20 @@ function textWidth(context: CanvasRenderingContext2D, text: string, spacing: num
     return context.measureText(text).width + Math.max(0, [...text].length - 1) * spacing;
 }
 
-function drawText(context: CanvasRenderingContext2D, text: string, x: number, y: number, spacing: number): void {
-    if (spacing === 0) { context.fillText(text, x, y); return; }
+function drawText(context: CanvasRenderingContext2D, text: string, x: number, y: number, spacing: number, effect?: EditorialTextEffect): void {
+    if (spacing === 0) { paintEditorialGlyph(context, text, x, y, effect); return; }
     const align = context.textAlign;
     const width = textWidth(context, text, spacing);
     let cursor = x - (align === 'right' || align === 'end' ? width : align === 'center' ? width / 2 : 0);
     context.textAlign = 'left';
     for (const character of text) {
-        context.fillText(character, cursor, y);
+        paintEditorialGlyph(context, character, cursor, y, effect);
         cursor += context.measureText(character).width + spacing;
     }
     context.textAlign = align;
 }
 
-function fittedText(context: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, fontSize: number, family = DISPLAY_FONT, spacing = 0, weight = 700): number {
+function fittedText(context: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, fontSize: number, family = DISPLAY_FONT, spacing = 0, weight = 700, effect?: EditorialTextEffect): number {
     let size = fontSize;
     context.font = `${weight} ${size}px ${family}`;
     while (textWidth(context, text, spacing) > maxWidth && size > fontSize * 0.48) {
@@ -161,7 +228,7 @@ function fittedText(context: CanvasRenderingContext2D, text: string, x: number, 
     }
     let result = text;
     while (textWidth(context, result, spacing) > maxWidth && result.length > 1) result = result.slice(0, -2) + '…';
-    drawText(context, result, x, y, spacing);
+    drawText(context, result, x, y, spacing, effect);
     return textWidth(context, result, spacing);
 }
 
@@ -297,33 +364,45 @@ function drawMapTextBackground(context: CanvasRenderingContext2D, layout: FrameL
     context.restore();
 }
 
-async function drawMap(context: CanvasRenderingContext2D, layout: FrameLayout, ratio: number, design: FrameDesign, palette: FramePalette, options: FramePosterOptions): Promise<string> {
-    if (design.photoDataUrl) {
+function getMapLandmarkCategories(design: FrameDesign): readonly FrameMapLandmarkCategory[] {
+    return design.posterRatio && design.showMap && design.mapStyle !== 'satellite' && design.showMapLandmarks
+        ? design.mapLandmarkCategories ?? DEFAULT_FRAME_MAP_LANDMARK_CATEGORIES
+        : [];
+}
+
+async function drawMap(context: CanvasRenderingContext2D, layout: FrameLayout, ratio: number, design: FrameDesign, palette: FramePalette, options: FramePosterOptions, includeLandmarks: boolean): Promise<{ attribution: string; landmarks: FrameMapLandmark[] }> {
+    let attribution = '';
+    let landmarks: FrameMapLandmark[] = [];
+    if (design.showMap) {
+        const layer = document.createElement('canvas');
+        layer.width = Math.round(layout.width * ratio);
+        layer.height = Math.round(layout.height * ratio);
+        const mapContext = layer.getContext('2d');
+        if (!mapContext) throw new Error('FRAME_CANVAS_UNAVAILABLE');
+        mapContext.scale(ratio, ratio);
+        const satellite = design.mapStyle === 'satellite';
+        const result = satellite
+            ? await drawFrameSatelliteMap(mapContext, getFrameMapLayout(layout), { pixelRatio: ratio, signal: options.signal, onStatus: options.onMapStatus })
+            : await drawFrameVectorMap(mapContext, getFrameMapLayout(layout), design.theme, { signal: options.signal, mapContrast: design.mapContrast, onStatus: options.onMapStatus, includeLandmarks });
+        throwIfAborted(options.signal);
+        if (result.status === 'ready') {
+            context.save();
+            context.globalAlpha = mapLayerOpacity(design, palette);
+            context.drawImage(layer, 0, 0, layout.width, layout.height);
+            context.restore();
+            if (satellite && 'provider' in result && result.provider) {
+                options.onSatelliteDetails?.({ provider: result.provider, zoom: result.zoom });
+            }
+            attribution = result.attribution;
+            if ('landmarks' in result) landmarks = result.landmarks ?? [];
+        }
+    } else {
         options.onMapStatus?.('off');
+    }
+    if (design.photoDataUrl) {
         await drawPhotoBackground(context, layout, design, palette, options.signal);
-        return '';
     }
-    if (!design.showMap) { options.onMapStatus?.('off'); return ''; }
-    const layer = document.createElement('canvas');
-    layer.width = Math.round(layout.width * ratio);
-    layer.height = Math.round(layout.height * ratio);
-    const mapContext = layer.getContext('2d');
-    if (!mapContext) throw new Error('FRAME_CANVAS_UNAVAILABLE');
-    mapContext.scale(ratio, ratio);
-    const satellite = design.mapStyle === 'satellite';
-    const result = satellite
-        ? await drawFrameSatelliteMap(mapContext, getFrameMapLayout(layout), { pixelRatio: ratio, signal: options.signal, onStatus: options.onMapStatus })
-        : await drawFrameVectorMap(mapContext, getFrameMapLayout(layout), design.theme, { signal: options.signal, mapContrast: design.mapContrast, onStatus: options.onMapStatus });
-    throwIfAborted(options.signal);
-    if (result.status !== 'ready') return '';
-    context.save();
-    context.globalAlpha = satellite ? satelliteOpacity(design) : palette.mapOpacity;
-    context.drawImage(layer, 0, 0, layout.width, layout.height);
-    context.restore();
-    if (satellite && 'provider' in result && result.provider) {
-        options.onSatelliteDetails?.({ provider: result.provider, zoom: result.zoom });
-    }
-    return result.attribution;
+    return { attribution, landmarks };
 }
 
 /** Local paper washes protect the left-hand text while revealing the upper-right map. */
@@ -388,11 +467,11 @@ function drawTextBackground(context: CanvasRenderingContext2D, layout: FrameLayo
     if (terrainVisible || design.showContours) {
         drawMapTextBackground(context, layout, design, palette);
     } else if (design.showMap) {
-        drawMapTextBackground(context, layout, design, palette, hasSatelliteBackground(design) ? satelliteOpacity(design) : 1);
+        drawMapTextBackground(context, layout, design, palette, hasSatelliteBackground(design) ? mapLayerOpacity(design, palette) : 1);
     }
 }
 
-function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, palette: FramePalette, scale: number, composition: FrameComposition, poster?: FramePosterLayoutMetadata, language?: 'zh' | 'en'): void {
+function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, palette: FramePalette, scale: number, composition: FrameComposition, poster?: FramePosterLayoutMetadata, language?: 'zh' | 'en', textEffect?: EditorialTextEffect): void {
     const labels = getFrameTypographyLabels(language);
     const labelFont = language === 'zh' ? SYSTEM_FONT : DISPLAY_FONT;
     const ridge = composition === 'ridge';
@@ -405,10 +484,10 @@ function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, pal
     if (composition === 'classic') {
         context.textAlign = 'left';
         context.fillStyle = palette.muted;
-        fittedText(context, labels.elevation, x, labelY, width / 2, 4 * scale, labelFont, 0.6 * scale);
+        fittedText(context, labels.elevation, x, labelY, width / 2, 4 * scale, labelFont, 0.6 * scale, 700, textEffect);
         context.textAlign = 'right';
         const rangeLabel = track.minElevation === null || track.maxElevation === null ? `— ${labels.elevationUnit}` : `${Math.round(track.minElevation)}–${Math.round(track.maxElevation)} ${labels.elevationUnit}`;
-        fittedText(context, rangeLabel, x + width, labelY, width / 2, 4 * scale, labelFont, 0.6 * scale);
+        fittedText(context, rangeLabel, x + width, labelY, width / 2, 4 * scale, labelFont, 0.6 * scale, 700, textEffect);
     }
     const profile = getFrameDisplayElevationProfile(track);
     if (profile.length < 2 || track.minElevation === null || track.maxElevation === null) {
@@ -449,41 +528,47 @@ function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, pal
     }
 }
 
-function formatDuration(seconds: number): string {
-    const rounded = Math.max(0, Math.round(seconds));
-    return `${Math.floor(rounded / 3600)}:${String(Math.floor(rounded / 60) % 60).padStart(2, '0')}:${String(rounded % 60).padStart(2, '0')}`;
-}
-
-function drawStats(context: CanvasRenderingContext2D, track: FrameTrack, palette: FramePalette, scale: number, composition: FrameComposition, poster?: FramePosterLayoutMetadata, language?: 'zh' | 'en'): void {
-    const labels = getFrameTypographyLabels(language);
+function drawStats(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    palette: FramePalette,
+    scale: number,
+    composition: FrameComposition,
+    poster?: FramePosterLayoutMetadata,
+    language?: 'zh' | 'en',
+    visibleStats?: readonly FrameStatId[],
+    textEffect?: EditorialTextEffect,
+): void {
     const labelFont = language === 'zh' ? SYSTEM_FONT : DISPLAY_FONT;
-    const durationSeconds = getFrameDisplayDurationSeconds(track);
-    const pace = durationSeconds !== null && durationSeconds > 0 && track.distanceKm > 0 ? Math.round(durationSeconds / track.distanceKm) : null;
-    const metrics = [
-        { label: labels.distance, value: track.distanceKm.toFixed(2), unit: labels.distanceUnit },
-        { label: labels.duration, value: durationSeconds === null ? '—' : formatDuration(durationSeconds), unit: '' },
-        { label: labels.pace, value: pace === null ? '—' : `${Math.floor(pace / 60)}:${String(pace % 60).padStart(2, '0')}`, unit: pace === null ? '' : labels.paceUnit },
-        { label: labels.ascent, value: track.ascentM === null ? '—' : String(Math.round(track.ascentM)), unit: track.ascentM === null ? '' : labels.elevationUnit },
-    ];
+    const selectedIds = normalizeFrameVisibleStats(visibleStats);
+    if (!selectedIds.length) return;
+    const { catalog } = buildFrameStatCatalog(track, language ?? 'en', 'editorial');
+    const metrics = selectedIds.map((id) => catalog[id]);
+    const hasCjk = (value: string) => /[\u3000-\u9fff]/.test(value);
     if (poster?.mode === 'split') {
         const { stats } = poster;
         const rowHeight = stats.height / metrics.length;
-        const labelWidth = stats.width * 0.32;
+        const compact = metrics.length > 4 ? Math.max(0.74, 4 / metrics.length) : 1;
+        const labelWidth = stats.width * 0.34;
         const valueX = stats.x + stats.width * 0.38;
+        const labelSize = 3.5 * scale * compact;
+        const unitSize = 4.1 * scale * compact;
+        const valueSize = 10.5 * scale * compact;
         metrics.forEach((metric, index) => {
-            const baseline = stats.y + index * rowHeight + 14 * scale;
+            const baseline = stats.y + index * rowHeight + Math.min(14 * scale, rowHeight * 0.68);
             context.textAlign = 'left';
             context.fillStyle = palette.muted;
-            fittedText(context, metric.label, stats.x, baseline, labelWidth, 3.5 * scale, labelFont, 0.3 * scale);
-            context.font = `700 ${4.1 * scale}px ${labelFont}`;
+            fittedText(context, metric.label, stats.x, baseline, labelWidth, labelSize, labelFont, 0.3 * scale, 700, textEffect);
+            context.font = `700 ${unitSize}px ${labelFont}`;
             const unitWidth = metric.unit ? context.measureText(metric.unit).width + 0.8 * scale : 0;
             const available = stats.x + stats.width - valueX - unitWidth;
             context.fillStyle = palette.ink;
-            const valueWidth = fittedText(context, metric.value, valueX, baseline, available, 10.5 * scale);
+            const valueFamily = hasCjk(metric.value) ? SYSTEM_FONT : DISPLAY_FONT;
+            const valueWidth = fittedText(context, metric.value, valueX, baseline, available, hasCjk(metric.value) ? valueSize * 0.72 : valueSize, valueFamily, 0, 700, textEffect);
             if (metric.unit) {
                 context.fillStyle = palette.muted;
-                context.font = `700 ${4.1 * scale}px ${labelFont}`;
-                context.fillText(metric.unit, valueX + valueWidth + 0.8 * scale, baseline);
+                context.font = `700 ${unitSize}px ${labelFont}`;
+                paintEditorialGlyph(context, metric.unit, valueX + valueWidth + 0.8 * scale, baseline, textEffect);
             }
             if (index < metrics.length - 1) {
                 const lineY = stats.y + (index + 1) * rowHeight - 1.5 * scale;
@@ -494,16 +579,63 @@ function drawStats(context: CanvasRenderingContext2D, track: FrameTrack, palette
         return;
     }
     const centered = composition === 'ridge';
-    const columnWidth = (poster?.stats.width ?? 182 * scale) / metrics.length;
+    const totalWidth = poster?.stats.width ?? 182 * scale;
     const row = poster ? poster.stats.y / scale : centered ? 252 : composition === 'summit' ? 246 : 247;
     const statsX = poster?.stats.x ?? 14 * scale;
-    const valueSize = centered ? 10 : 11;
     if (!centered) {
         const ruleY = poster ? row - 4 : composition === 'summit' ? 242 : 243;
-        context.beginPath(); context.moveTo(statsX, ruleY * scale); context.lineTo(statsX + columnWidth * metrics.length, ruleY * scale);
+        context.beginPath(); context.moveTo(statsX, ruleY * scale); context.lineTo(statsX + totalWidth, ruleY * scale);
         context.strokeStyle = composition === 'summit' ? palette.accent : palette.grid;
         context.lineWidth = (composition === 'summit' ? 0.5 : 0.2) * scale; context.stroke();
     }
+    if (metrics.length > 4) {
+        const cols = 3;
+        const columnWidth = totalWidth / cols;
+        const rowStep = 14.5;
+        const valueSize = centered ? 7.6 : 8.2;
+        const unitSize = 3.6;
+        const labelSize = 3.3;
+        metrics.forEach((metric, index) => {
+            const gridRow = Math.floor(index / cols);
+            const gridCol = index % cols;
+            const left = statsX + gridCol * columnWidth;
+            const rowTop = row - 1 + gridRow * rowStep;
+            const textX = centered ? left + columnWidth / 2 : left + (gridCol ? 3 * scale : 0);
+            if (gridCol && !centered) {
+                context.beginPath(); context.moveTo(left, (rowTop + 0.5) * scale); context.lineTo(left, (rowTop + 12.2) * scale);
+                context.strokeStyle = palette.grid; context.lineWidth = 0.2 * scale; context.stroke();
+            }
+            if (gridRow > 0 && gridCol === 0 && !centered) {
+                context.beginPath(); context.moveTo(statsX, (rowTop - 0.8) * scale); context.lineTo(statsX + totalWidth, (rowTop - 0.8) * scale);
+                context.strokeStyle = palette.grid; context.lineWidth = 0.15 * scale; context.stroke();
+            }
+            context.textAlign = centered ? 'center' : 'left';
+            context.fillStyle = palette.muted;
+            fittedText(context, metric.label, textX, (rowTop + 3.4) * scale, columnWidth - 4 * scale, labelSize * scale, labelFont, 0.4 * scale, 700, textEffect);
+            context.font = `700 ${unitSize * scale}px ${labelFont}`;
+            const unitWidth = metric.unit ? context.measureText(metric.unit).width + 0.7 * scale : 0;
+            const available = columnWidth - 4 * scale - unitWidth;
+            const valueFamily = hasCjk(metric.value) ? SYSTEM_FONT : DISPLAY_FONT;
+            const targetValueSize = (hasCjk(metric.value) ? valueSize * 0.72 : valueSize) * scale;
+            context.font = `700 ${targetValueSize}px ${valueFamily}`;
+            const naturalWidth = context.measureText(metric.value).width;
+            const size = Math.min(targetValueSize, targetValueSize * available / Math.max(naturalWidth, 0.001));
+            context.font = `700 ${size}px ${valueFamily}`;
+            const valueX = centered ? textX - (context.measureText(metric.value).width + unitWidth) / 2 : textX;
+            const valueBaseline = (rowTop + 4.3 + valueSize) * scale;
+            context.textAlign = 'left';
+            context.fillStyle = palette.ink;
+            const valueWidth = fittedText(context, metric.value, valueX, valueBaseline, available, size, valueFamily, 0, 700, textEffect);
+            if (metric.unit) {
+                context.fillStyle = palette.muted;
+                context.font = `700 ${unitSize * scale}px ${labelFont}`;
+                paintEditorialGlyph(context, metric.unit, valueX + valueWidth + 0.7 * scale, valueBaseline, textEffect);
+            }
+        });
+        return;
+    }
+    const columnWidth = totalWidth / metrics.length;
+    const valueSize = centered ? 10 : 11;
     metrics.forEach((metric, index) => {
         const left = statsX + index * columnWidth;
         const textX = centered ? left + columnWidth / 2 : left + (index ? 3 * scale : 0);
@@ -512,39 +644,80 @@ function drawStats(context: CanvasRenderingContext2D, track: FrameTrack, palette
             context.strokeStyle = palette.grid; context.lineWidth = 0.2 * scale; context.stroke();
         }
         context.textAlign = centered ? 'center' : 'left'; context.fillStyle = palette.muted;
-        fittedText(context, metric.label, textX, (row + 4) * scale, columnWidth - 4 * scale, 4 * scale, labelFont, 0.6 * scale);
+        fittedText(context, metric.label, textX, (row + 4) * scale, columnWidth - 4 * scale, 4 * scale, labelFont, 0.6 * scale, 700, textEffect);
         context.font = `700 ${4.6 * scale}px ${labelFont}`;
         const unitWidth = metric.unit ? context.measureText(metric.unit).width + 0.8 * scale : 0;
         const available = columnWidth - 4 * scale - unitWidth;
-        context.font = `700 ${valueSize * scale}px ${DISPLAY_FONT}`;
+        const valueFamily = hasCjk(metric.value) ? SYSTEM_FONT : DISPLAY_FONT;
+        const targetValueSize = (hasCjk(metric.value) ? valueSize * 0.72 : valueSize) * scale;
+        context.font = `700 ${targetValueSize}px ${valueFamily}`;
         const naturalWidth = context.measureText(metric.value).width;
-        const size = Math.min(valueSize * scale, valueSize * scale * available / Math.max(naturalWidth, 0.001));
-        context.font = `700 ${size}px ${DISPLAY_FONT}`;
+        const size = Math.min(targetValueSize, targetValueSize * available / Math.max(naturalWidth, 0.001));
+        context.font = `700 ${size}px ${valueFamily}`;
         const valueX = centered ? textX - (context.measureText(metric.value).width + unitWidth) / 2 : textX;
         context.textAlign = 'left';
         context.fillStyle = palette.ink;
-        const valueWidth = fittedText(context, metric.value, valueX, (row + 5.4 + valueSize) * scale, available, size);
+        const valueWidth = fittedText(context, metric.value, valueX, (row + 5.4 + valueSize) * scale, available, size, valueFamily, 0, 700, textEffect);
         if (metric.unit) {
             context.fillStyle = palette.muted;
             context.font = `700 ${4.6 * scale}px ${labelFont}`;
-            context.fillText(metric.unit, valueX + valueWidth + 0.8 * scale, (row + 5.4 + valueSize) * scale);
+            paintEditorialGlyph(context, metric.unit, valueX + valueWidth + 0.8 * scale, (row + 5.4 + valueSize) * scale, textEffect);
         }
     });
 }
 
-function drawHeading(context: CanvasRenderingContext2D, track: FrameTrack, design: FrameDesign, palette: FramePalette, scale: number, layout: FrameLayout): void {
+function drawHeading(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    design: FrameDesign,
+    palette: FramePalette,
+    scale: number,
+    layout: FrameLayout,
+    textEffect?: EditorialTextEffect,
+    part: 'all' | 'title' | 'subtitle' = 'all',
+): void {
     const title = (design.title.trim() || track.name).toUpperCase();
     const subtitle = design.subtitle.trim().toUpperCase();
     context.textAlign = 'left';
-    // All themes keep the charcoal design's heading; only its colours change.
-    context.fillStyle = palette.ink;
     const x = layout.poster?.margin ?? 14 * scale;
-    const width = layout.poster?.headingWidth ?? 182 * scale;
-    fittedText(context, title, x, layout.poster?.headingY ?? 36 * scale, width, layout.poster?.headingSize ?? 21 * scale, DISPLAY_FONT, 0.2 * scale);
-    context.fillStyle = palette.accent;
-    context.fillRect(x, layout.poster?.underlineY ?? 40.5 * scale, 22 * scale, 1.1 * scale);
-    context.fillStyle = design.photoDataUrl ? palette.photoMuted : palette.muted;
-    fittedText(context, subtitle, x, layout.poster?.subtitleY ?? 48.89 * scale, width, 5.4 * scale, DISPLAY_FONT, 0.5 * scale);
+    const baseWidth = layout.poster?.headingWidth ?? 182 * scale;
+    const width = design.showDifficulty ? Math.max(80 * scale, baseWidth - 42 * scale) : baseWidth;
+    if (part === 'all' || part === 'title') {
+        // All themes keep the charcoal design's heading; only its colours change.
+        context.fillStyle = palette.ink;
+        fittedText(context, title, x, layout.poster?.headingY ?? 36 * scale, width, layout.poster?.headingSize ?? 21 * scale, DISPLAY_FONT, 0.2 * scale, 700, textEffect);
+        context.fillStyle = palette.accent;
+        context.fillRect(x, layout.poster?.underlineY ?? 40.5 * scale, 22 * scale, 1.1 * scale);
+    }
+    if ((part === 'all' || part === 'subtitle') && subtitle) {
+        context.fillStyle = design.photoDataUrl ? palette.photoMuted : palette.muted;
+        fittedText(context, subtitle, x, layout.poster?.subtitleY ?? 48.89 * scale, width, 5.4 * scale, DISPLAY_FONT, 0.5 * scale, 700, textEffect);
+    }
+}
+
+function drawCredits(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    layout: FrameLayout,
+    palette: FramePalette,
+    scale: number,
+    attribution: string,
+    language?: 'zh' | 'en',
+    textEffect?: EditorialTextEffect,
+): void {
+    const labels = getFrameTypographyLabels(language);
+    context.textAlign = 'left'; context.fillStyle = palette.muted;
+    let credit = attribution;
+    if (track.elevationSource === 'terrain') credit += `${credit ? ' · ' : ''}${labels.elevationSourceTerrain}`;
+    else if (track.elevationSource === 'file') credit += `${credit ? ' · ' : ''}${labels.elevationSourceFile}`;
+    else if (track.elevationSource === 'mixed') credit += `${credit ? ' · ' : ''}${labels.elevationSourceMixed}`;
+    if (track.isSample) credit += `${credit ? ' · ' : ''}${labels.sampleRoute}`;
+    const margin = layout.poster?.margin ?? 14 * scale;
+    const creditY = layout.poster?.creditY ?? (layout.height / scale - 14) * scale;
+    const creditWidth = layout.poster ? layout.width - margin * 2 - 43 * scale : 139 * scale;
+    fittedText(context, credit, margin, creditY, creditWidth, 1.65 * scale, language === 'zh' ? SYSTEM_FONT : MONO_FONT, 0, 400, textEffect);
+    context.textAlign = 'right';
+    fittedText(context, 'TRACEBLOOM', layout.poster ? layout.width - margin : 196 * scale, creditY, 36 * scale, 2.8 * scale, MONO_FONT, 0.4 * scale, 400, textEffect);
 }
 
 function drawTypography(
@@ -555,26 +728,91 @@ function drawTypography(
     palette: FramePalette,
     attribution: string,
     language?: 'zh' | 'en',
+    textEffect?: EditorialTextEffect,
 ): void {
     const scale = layout.poster?.scale ?? layout.width / 210;
-    const labels = getFrameTypographyLabels(language);
-    drawHeading(context, track, design, palette, scale, layout);
-    if (design.showStats) {
-        drawElevation(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language);
-        drawStats(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language);
+    drawHeading(context, track, design, palette, scale, layout, textEffect);
+    if (design.showDifficulty) {
+        drawDifficultyStarBadge(context, track, layout, palette, { variant: 'editorial', language, levelOverride: design.difficultyLevel });
     }
-    context.textAlign = 'left'; context.fillStyle = palette.muted;
-    let credit = attribution;
-    if (track.elevationSource === 'terrain') credit += `${credit ? ' · ' : ''}${labels.elevationSourceTerrain}`;
-    else if (track.elevationSource === 'file') credit += `${credit ? ' · ' : ''}${labels.elevationSourceFile}`;
-    else if (track.elevationSource === 'mixed') credit += `${credit ? ' · ' : ''}${labels.elevationSourceMixed}`;
-    if (track.isSample) credit += `${credit ? ' · ' : ''}${labels.sampleRoute}`;
-    const margin = layout.poster?.margin ?? 14 * scale;
-    const creditY = layout.poster?.creditY ?? (layout.height / scale - 14) * scale;
-    const creditWidth = layout.poster ? layout.width - margin * 2 - 43 * scale : 139 * scale;
-    fittedText(context, credit, margin, creditY, creditWidth, 1.65 * scale, language === 'zh' ? SYSTEM_FONT : MONO_FONT, 0, 400);
-    context.textAlign = 'right';
-    fittedText(context, 'TRACEBLOOM', layout.poster ? layout.width - margin : 196 * scale, creditY, 36 * scale, 2.8 * scale, MONO_FONT, 0.4 * scale, 400);
+    if (design.showStats) {
+        drawElevation(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language, textEffect);
+        drawStats(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language, design.visibleStats, textEffect);
+    }
+    drawCredits(context, track, layout, palette, scale, attribution, language, textEffect);
+}
+
+function drawPosterMapLandmarks(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    design: FrameDesign,
+    layout: FrameLayout,
+    candidates: readonly FrameMapLandmark[],
+    categories: readonly FrameMapLandmarkCategory[],
+    options: FramePosterOptions,
+    hudOptions?: ResolvedOverlayOptions,
+): void {
+    if (!candidates.length) return;
+
+    const reserved: FrameLayout['mapRect'][] = [];
+    const scale = Math.min(layout.width, layout.height) / 210;
+    if (options.includeTypography !== false) {
+        if (hudOptions) {
+            const hasTitle = hudOptions.showTitle && Boolean(design.title.trim() || track.name);
+            const hasLegend = hudOptions.showElevationLegend && track.minElevation !== null && track.maxElevation !== null;
+            const hud = getOverlayHudLayoutMetrics(layout.width, layout.height, hudOptions, hasTitle, hasLegend, design.showStats);
+            const pad = 3 * hud.unit;
+            reserved.push({ x: hud.x - pad, y: hud.y - pad, width: hud.width + 2 * pad, height: hud.height + 2 * pad });
+            reserved.push({ x: layout.width - 31 * scale, y: layout.height - 11 * scale, width: 31 * scale, height: 11 * scale });
+            if (design.showDifficulty) {
+                reserved.push({ x: layout.width - 49 * scale, y: 5 * scale, width: 45 * scale, height: 21 * scale });
+            }
+        } else if (layout.poster) {
+            const { elevation, elevationLabelY, stats, creditY, underlineY, subtitleY } = layout.poster;
+            const headingBottom = (design.subtitle.trim() ? subtitleY : underlineY) + 4 * scale;
+            reserved.push({ x: 0, y: 0, width: layout.width, height: headingBottom });
+            reserved.push({ x: 0, y: creditY - 6 * scale, width: layout.width, height: 10 * scale });
+            if (design.showStats) {
+                const elevationTop = elevationLabelY - 7 * scale;
+                reserved.push({ ...elevation, y: elevationTop, height: elevation.y + elevation.height - elevationTop + 3 * scale });
+                reserved.push({ ...stats, y: stats.y - 5 * scale, height: stats.height + 8 * scale });
+            }
+        }
+    }
+
+    if (options.includeRoute !== false && design.showWaypoints !== false && design.waypoints?.length) {
+        context.save();
+        const waypoints = getAllWaypointScreenGeometries(design.waypoints, layout, design.routeWidth, context);
+        context.restore();
+        const padding = 2 * scale;
+        for (const waypoint of waypoints) {
+            const { anchorX, anchorY, kind, hasLabel, pillX, pillY, pillWidth, pillHeight } = waypoint;
+            const radius = kind === 'start' || kind === 'end'
+                ? Math.max(2.9 * scale, Math.min(3, Math.max(0.8, design.routeWidth)) * 1.85) + padding
+                : 4.5 * scale;
+            reserved.push({ x: anchorX - radius, y: anchorY - radius, width: 2 * radius, height: 2 * radius });
+            if (hasLabel) {
+                reserved.push({ x: pillX - padding, y: pillY - padding, width: pillWidth + 2 * padding, height: pillHeight + 2 * padding });
+            }
+        }
+    }
+
+    const customColor = design.mapLandmarkColor?.trim();
+    const ink = customColor && /^#[0-9a-f]{6}$/i.test(customColor)
+        ? customColor
+        : getFrameMapLandmarkDefaultColor(getFrameTheme(design.theme).isDark);
+    drawFrameMapLandmarks(context, candidates, {
+        layout: getFrameMapLayout(layout),
+        routeLayout: layout,
+        track,
+        routeWidth: design.routeWidth,
+        includeRoute: options.includeRoute,
+        categories,
+        language: options.language,
+        ink,
+        halo: isLightColor(ink) ? '#20252B' : '#F7F5EE',
+        reserved,
+    });
 }
 
 export interface FrameTypographyOptions {
@@ -608,9 +846,16 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
     throwIfAborted(options.signal);
     await loadFrameFont(options.signal);
     const composition = design.composition ?? 'classic';
-    const layout = design.posterRatio
-        ? getPosterLayout(track, design.posterRatio, composition, design.showStats)
-        : getFrameLayout(track, design.size, composition);
+    const appearance = resolvePosterAppearance(design);
+    const hudMode = appearance.typographyStyle === 'hud' && Boolean(design.posterRatio);
+    const layout = hudMode && design.posterRatio
+        ? (() => {
+            const dimensions = getFramePosterDimensions(design.posterRatio);
+            return getOverlayRouteLayout(track, dimensions.width, dimensions.height, appearance.overlay.routeBox);
+        })()
+        : design.posterRatio
+            ? getPosterLayout(track, design.posterRatio, composition, design.showStats, appearance.editorialLayout)
+            : getFrameLayout(track, design.size, composition);
     const outputDimensions = design.posterRatio && options.outputLongEdge !== undefined
         ? getFramePosterPixelDimensions(design.posterRatio, options.outputLongEdge)
         : undefined;
@@ -626,7 +871,9 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
     const palette = getFramePalette(design.theme);
     context.fillStyle = palette.paper;
     context.fillRect(0, 0, layout.width, layout.height);
-    let attribution = await drawMap(context, layout, ratio, design, palette, options);
+    const landmarkCategories = getMapLandmarkCategories(design);
+    const map = await drawMap(context, layout, ratio, design, palette, options, landmarkCategories.length > 0);
+    let attribution = map.attribution;
     if (options.terrainAttribution) attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(options.language).terrainAttribution}: ${options.terrainAttribution}`;
     throwIfAborted(options.signal);
     let overlayAttribution = '';
@@ -651,31 +898,694 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
     throwIfAborted(options.signal);
     options.onAttribution?.(attribution);
     throwIfAborted(options.signal);
-    if (options.includeTypography !== false) drawTextBackground(context, layout, design, palette);
-    if (options.includeRoute !== false) {
-        context.save(); context.beginPath();
-        // Keep round caps and thick outlines beyond the fit box, as in the 3D mesh.
-        context.rect(0, 0, layout.width, layout.height); context.clip();
-        context.lineCap = 'round'; context.lineJoin = 'round'; context.strokeStyle = palette.route;
-        // This is a physical millimetre width, also used by the raised 3D mesh.
-        context.lineWidth = Math.min(3, Math.max(0.8, design.routeWidth));
-        for (const segment of track.displaySegments ?? track.segments) {
-            if (segment.length < 2) continue;
-            context.beginPath();
-            segment.forEach((point, index) => { const p = layout.project(point); if (!index) context.moveTo(p.x, p.y); else context.lineTo(p.x, p.y); });
-            if (hasSatelliteBackground(design) && satelliteOpacity(design) > 0) {
-                context.save();
-                context.strokeStyle = palette.paper;
-                context.lineWidth += 0.65;
-                context.stroke();
-                context.restore();
-            }
-            context.stroke();
+    if (hudMode) {
+        const isLightInk = resolveOutdoorOverlayLightInk(context, track, design, layout, palette, appearance.overlay, options.language);
+        const maskStrength = design.maskOpacity === undefined ? 0.45 : textMaskOpacity(design);
+        drawOutdoorOverlayScrim(
+            context,
+            track,
+            design,
+            layout,
+            appearance.overlay,
+            isLightInk,
+            maskStrength,
+            options.includeRoute !== false,
+            options.includeTypography !== false,
+            options.language,
+        );
+        drawPosterMapLandmarks(context, track, design, layout, map.landmarks, landmarkCategories, options, appearance.overlay);
+        if (options.includeRoute !== false) {
+            const waypointsOwnEndpoints = design.showWaypoints !== false
+                && Boolean(design.waypoints?.some((item) => item.kind === 'start' || item.kind === 'end'));
+            const routeOptions = waypointsOwnEndpoints ? { ...appearance.overlay, showEndpoints: false } : appearance.overlay;
+            drawOutdoorOverlayRoute(context, track, design, layout, palette, routeOptions, options.language);
+            drawRouteWaypoints(context, design, layout, palette, {
+                accentColor: appearance.routeColorMode === 'custom' ? appearance.routeColor : palette.route,
+                isLightInk,
+                language: options.language,
+            });
         }
-        context.restore();
+        if (options.includeTypography !== false) {
+            drawOutdoorOverlayHud(context, track, design, layout, palette, appearance.overlay, options.language, isLightInk);
+        }
+        return canvas;
     }
-    if (options.includeTypography !== false) drawTypography(context, track, design, layout, palette, attribution, options.language);
+    const editorialPalette = appearance.inkMode === 'theme'
+        ? palette
+        : resolveEditorialTypographyPalette(context, layout, palette, appearance.inkMode);
+    const activeRouteColor = appearance.routeColorMode === 'custom' ? appearance.routeColor : palette.route;
+    const editorialTextEffect: EditorialTextEffect | undefined = appearance.textEffect !== 'none' && appearance.textEffectStrength > 0
+        ? {
+            effect: appearance.textEffect,
+            strength: appearance.textEffectStrength,
+            isLightInk: isLightColor(editorialPalette.ink),
+            scale: layout.poster?.scale ?? layout.width / 210,
+        }
+        : undefined;
+    if (options.includeTypography !== false) drawTextBackground(context, layout, design, palette);
+    drawPosterMapLandmarks(context, track, design, layout, map.landmarks, landmarkCategories, options);
+    if (options.includeRoute !== false) {
+        const waypointsOwnEndpoints = Boolean(design.posterRatio)
+            && design.showWaypoints !== false
+            && Boolean(design.waypoints?.some((item) => item.kind === 'start' || item.kind === 'end'));
+        const useStyledRoute = Boolean(design.posterRatio)
+            && (appearance.routeColorMode === 'elevation' || appearance.markerStyle !== 'none' || (appearance.showEndpoints && !waypointsOwnEndpoints));
+        if (useStyledRoute) {
+            const routeOptions = waypointsOwnEndpoints ? { ...appearance.overlay, showEndpoints: false } : appearance.overlay;
+            drawOutdoorOverlayRoute(context, track, design, layout, palette, routeOptions, options.language);
+        } else {
+            context.save(); context.beginPath();
+            // Keep round caps and thick outlines beyond the fit box, as in the 3D mesh.
+            context.rect(0, 0, layout.width, layout.height); context.clip();
+            context.lineCap = 'round'; context.lineJoin = 'round'; context.strokeStyle = activeRouteColor;
+            // This is a physical millimetre width, also used by the raised 3D mesh.
+            context.lineWidth = Math.min(3, Math.max(0.8, design.routeWidth));
+            for (const segment of track.displaySegments ?? track.segments) {
+                if (segment.length < 2) continue;
+                context.beginPath();
+                segment.forEach((point, index) => { const p = layout.project(point); if (!index) context.moveTo(p.x, p.y); else context.lineTo(p.x, p.y); });
+                if (hasSatelliteBackground(design) && mapLayerOpacity(design, palette) > 0) {
+                    context.save();
+                    context.strokeStyle = palette.paper;
+                    context.lineWidth += 0.65;
+                    context.stroke();
+                    context.restore();
+                }
+                context.stroke();
+            }
+            context.restore();
+        }
+        if (design.posterRatio) {
+            drawRouteWaypoints(context, design, layout, editorialPalette, {
+                accentColor: activeRouteColor,
+                isLightInk: isLightColor(editorialPalette.ink),
+                language: options.language,
+            });
+        }
+    }
+    if (options.includeTypography !== false) drawTypography(context, track, design, layout, editorialPalette, attribution, options.language, editorialTextEffect);
     return canvas;
+}
+
+export interface FramePosterPixelRect {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+}
+
+export interface FramePosterRenderedLayer extends FramePosterPixelRect {
+    name: string;
+    opacity: number;
+    data: Uint8ClampedArray;
+}
+
+export interface FramePosterRenderedGroup {
+    name: string;
+    layers: FramePosterRenderedLayer[];
+}
+
+export interface FramePosterBlueprintWaypoint {
+    index: number;
+    id: string;
+    kind: string;
+    name: string;
+    lat: number;
+    lon: number;
+    elevation: number | null;
+    progress: number;
+    distanceKm?: number;
+    anchorPx: { x: number; y: number };
+    labelPx: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface FramePosterBlueprintMetadata {
+    generator: 'TraceBloom';
+    version: 1;
+    exportedAt: string;
+    title: string;
+    subtitle: string;
+    canvas: {
+        width: number;
+        height: number;
+        dpi: number;
+        posterRatio: string | null;
+        typographyStyle: string;
+        theme: string;
+        language: 'zh' | 'en';
+    };
+    bounds: {
+        north: number;
+        south: number;
+        east: number;
+        west: number;
+    };
+    stats: {
+        distanceKm: number;
+        ascentM: number | null;
+        durationSeconds: number | null;
+        minElevation: number | null;
+        maxElevation: number | null;
+        elevationSource: string | null;
+    };
+    waypoints: FramePosterBlueprintWaypoint[];
+    layers: Array<{
+        group: string;
+        name: string;
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+        opacity: number;
+    }>;
+}
+
+export interface FramePosterLayersResult {
+    width: number;
+    height: number;
+    compositeCanvas: HTMLCanvasElement;
+    groups: FramePosterRenderedGroup[];
+    blueprint: FramePosterBlueprintMetadata;
+}
+
+/** Trim transparent borders from RGBA image data to keep PSD layers compact and memory-safe. */
+export function trimRgbaImageData(
+    data: Uint8ClampedArray,
+    width: number,
+    height: number,
+): (FramePosterPixelRect & { data: Uint8ClampedArray }) | null {
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * width * 4;
+        for (let x = 0; x < width; x += 1) {
+            if (data[rowOffset + x * 4 + 3] > 0) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    if (maxX < minX || maxY < minY) return null;
+    const trimWidth = maxX - minX + 1;
+    const trimHeight = maxY - minY + 1;
+    if (minX === 0 && minY === 0 && trimWidth === width && trimHeight === height) {
+        return { left: 0, top: 0, width, height, data: new Uint8ClampedArray(data) };
+    }
+    const cropped = new Uint8ClampedArray(trimWidth * trimHeight * 4);
+    const rowBytes = trimWidth * 4;
+    for (let y = 0; y < trimHeight; y += 1) {
+        const srcStart = ((minY + y) * width + minX) * 4;
+        cropped.set(data.subarray(srcStart, srcStart + rowBytes), y * rowBytes);
+    }
+    return { left: minX, top: minY, width: trimWidth, height: trimHeight, data: cropped };
+}
+
+function sanitizeLayerLabel(value: string, fallback: string): string {
+    const cleaned = value.replace(/[\r\n\t/\\:*?"<>|]+/g, ' ').trim();
+    return (cleaned || fallback).slice(0, 48);
+}
+
+/** Render the poster into independent, tightly-cropped pixel layers plus a composite preview and blueprint metadata. */
+export async function renderFramePosterLayers(
+    track: FrameTrack,
+    design: FrameDesign,
+    options: FramePosterOptions = {},
+): Promise<FramePosterLayersResult> {
+    throwIfAborted(options.signal);
+    await loadFrameFont(options.signal);
+    const language = options.language ?? 'zh';
+    const composition = design.composition ?? 'classic';
+    const appearance = resolvePosterAppearance(design);
+    const hudMode = appearance.typographyStyle === 'hud' && Boolean(design.posterRatio);
+    const layout = hudMode && design.posterRatio
+        ? (() => {
+            const dimensions = getFramePosterDimensions(design.posterRatio);
+            return getOverlayRouteLayout(track, dimensions.width, dimensions.height, appearance.overlay.routeBox);
+        })()
+        : design.posterRatio
+            ? getPosterLayout(track, design.posterRatio, composition, design.showStats, appearance.editorialLayout)
+            : getFrameLayout(track, design.size, composition);
+    const outputDimensions = design.posterRatio && options.outputLongEdge !== undefined
+        ? getFramePosterPixelDimensions(design.posterRatio, options.outputLongEdge)
+        : undefined;
+    const ratio = outputDimensions
+        ? Math.max(outputDimensions.width, outputDimensions.height) / Math.max(layout.width, layout.height)
+        : Math.min(16, Math.max(1, options.pixelRatio ?? 4));
+    const width = outputDimensions?.width ?? Math.round(layout.width * ratio);
+    const height = outputDimensions?.height ?? Math.round(layout.height * ratio);
+    const scaleX = outputDimensions ? width / layout.width : ratio;
+    const scaleY = outputDimensions ? height / layout.height : ratio;
+
+    const compositeCanvas = document.createElement('canvas');
+    compositeCanvas.width = width;
+    compositeCanvas.height = height;
+    const compositeContext = compositeCanvas.getContext('2d', { willReadFrequently: true });
+    if (!compositeContext) throw new Error('FRAME_CANVAS_UNAVAILABLE');
+
+    const scratchCanvas = document.createElement('canvas');
+    scratchCanvas.width = width;
+    scratchCanvas.height = height;
+    const scratchContext = scratchCanvas.getContext('2d', { willReadFrequently: true });
+    if (!scratchContext) throw new Error('FRAME_CANVAS_UNAVAILABLE');
+
+    const palette = getFramePalette(design.theme);
+    const groups: FramePosterRenderedGroup[] = [];
+
+    const captureLayer = async (
+        name: string,
+        draw: (context: CanvasRenderingContext2D) => void | Promise<void>,
+        layerOptions: { opacity?: number; fullFrame?: boolean } = {},
+    ): Promise<FramePosterRenderedLayer | null> => {
+        throwIfAborted(options.signal);
+        const opacity = Math.min(1, Math.max(0, layerOptions.opacity ?? 1));
+        scratchContext.setTransform(1, 0, 0, 1, 0, 0);
+        scratchContext.clearRect(0, 0, width, height);
+        scratchContext.globalAlpha = 1;
+        scratchContext.globalCompositeOperation = 'source-over';
+        scratchContext.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+        await draw(scratchContext);
+        throwIfAborted(options.signal);
+
+        const raw = scratchContext.getImageData(0, 0, width, height);
+        const trimmed = layerOptions.fullFrame
+            ? { left: 0, top: 0, width, height, data: new Uint8ClampedArray(raw.data) }
+            : trimRgbaImageData(raw.data, width, height);
+        if (!trimmed) return null;
+
+        compositeContext.save();
+        compositeContext.setTransform(1, 0, 0, 1, 0, 0);
+        compositeContext.globalAlpha = opacity;
+        compositeContext.drawImage(scratchCanvas, 0, 0);
+        compositeContext.restore();
+
+        return {
+            name,
+            left: trimmed.left,
+            top: trimmed.top,
+            width: trimmed.width,
+            height: trimmed.height,
+            opacity,
+            data: trimmed.data,
+        };
+    };
+
+    const pushGroup = (name: string, layers: Array<FramePosterRenderedLayer | null>) => {
+        const valid = layers.filter((layer): layer is FramePosterRenderedLayer => layer !== null);
+        if (valid.length > 0) groups.push({ name, layers: valid });
+    };
+
+    // 01_Background
+    const backgroundLayers: Array<FramePosterRenderedLayer | null> = [];
+    backgroundLayers.push(await captureLayer('Paper', (ctx) => {
+        ctx.fillStyle = palette.paper;
+        ctx.fillRect(0, 0, layout.width, layout.height);
+    }, { fullFrame: true }));
+
+    const landmarkCategories = getMapLandmarkCategories(design);
+    let mapLandmarks: FrameMapLandmark[] = [];
+    let attribution = '';
+    if (design.showMap) {
+        const satellite = design.mapStyle === 'satellite';
+        const mapOpacity = mapLayerOpacity(design, palette);
+        let mapRendered = false;
+        const mapLayer = await captureLayer(satellite ? 'Map_Satellite' : 'Map_Vector', async (ctx) => {
+            const result = satellite
+                ? await drawFrameSatelliteMap(ctx, getFrameMapLayout(layout), { pixelRatio: ratio, signal: options.signal, onStatus: options.onMapStatus })
+                : await drawFrameVectorMap(ctx, getFrameMapLayout(layout), design.theme, {
+                    signal: options.signal, mapContrast: design.mapContrast, onStatus: options.onMapStatus,
+                    includeLandmarks: landmarkCategories.length > 0,
+                });
+            throwIfAborted(options.signal);
+            if (result.status === 'ready') {
+                mapRendered = true;
+                if (satellite && 'provider' in result && result.provider) {
+                    options.onSatelliteDetails?.({ provider: result.provider, zoom: result.zoom });
+                }
+                attribution = result.attribution;
+                if ('landmarks' in result) mapLandmarks = result.landmarks ?? [];
+            }
+        }, { opacity: mapOpacity });
+        if (mapRendered && mapLayer) backgroundLayers.push(mapLayer);
+    } else {
+        options.onMapStatus?.('off');
+    }
+
+    if (design.photoDataUrl) {
+        backgroundLayers.push(await captureLayer('Photo_Background', async (ctx) => {
+            await drawPhotoBackground(ctx, layout, design, palette, options.signal, true);
+        }, { opacity: photoLayerOpacity(design) }));
+    }
+
+    if (options.terrainAttribution) {
+        attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(language).terrainAttribution}: ${options.terrainAttribution}`;
+    }
+
+    let overlayAttribution = '';
+    if (design.showTerrainOverlay) {
+        backgroundLayers.push(await captureLayer('Terrain_Shading', async (ctx) => {
+            const terrain = await drawFrameTerrainLayer(ctx, getFrameMapLayout(layout), design.theme, {
+                signal: options.signal,
+                onStatus: options.onTerrainOverlayStatus,
+                onFailure: options.onTerrainOverlayFailure,
+                terrainShading: design.terrainShading ?? 3,
+                terrainStyle: design.terrainStyle ?? 'hillshade',
+                contourDensity: design.contourDensity ?? 3,
+            });
+            overlayAttribution = terrain.attribution;
+            if (overlayAttribution) attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(language).terrainAttribution}: ${overlayAttribution}`;
+        }));
+    } else {
+        options.onTerrainOverlayStatus?.('off');
+    }
+
+    if (design.showContours) {
+        backgroundLayers.push(await captureLayer('Contours', async (ctx) => {
+            const contours = await drawFrameContours(ctx, getFrameMapLayout(layout), design.theme, design.contourDensity ?? 3, {
+                signal: options.signal,
+                onStatus: options.onContourStatus,
+                onFailure: options.onContourFailure,
+                terrainShading: design.showTerrainOverlay === undefined ? design.terrainShading ?? 3 : 0,
+            });
+            if (contours.attribution && contours.attribution !== overlayAttribution) {
+                attribution += `${attribution ? ' · ' : ''}${getFrameTypographyLabels(language).contourAttribution}: ${contours.attribution}`;
+            }
+        }));
+    } else {
+        options.onContourStatus?.('off');
+    }
+    options.onAttribution?.(attribution);
+    pushGroup('01_Background', backgroundLayers);
+
+    const captureMapLandmarks = async (hudOptions?: ResolvedOverlayOptions) => {
+        if (!mapLandmarks.length) return;
+        pushGroup('02_Map_Landmarks', [
+            await captureLayer('Map_Landmarks', (ctx) => {
+                drawPosterMapLandmarks(ctx, track, design, layout, mapLandmarks, landmarkCategories, { ...options, language }, hudOptions);
+            }),
+        ]);
+    };
+
+    // Prepare waypoint blueprint coordinates (exact screen geometry)
+    const blueprintWaypoints: FramePosterBlueprintWaypoint[] = [];
+    const activeWaypoints = design.posterRatio && design.showWaypoints !== false && design.waypoints?.length
+        ? design.waypoints
+        : [];
+    if (activeWaypoints.length > 0) {
+        scratchContext.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+        const geos = getAllWaypointScreenGeometries(activeWaypoints, layout, design.routeWidth, scratchContext);
+        activeWaypoints.forEach((wp, index) => {
+            const geo = geos[index];
+            if (!geo) return;
+            const kind = wp.kind ?? 'custom';
+            const builtinFallback = kind === 'start'
+                ? (language === 'zh' ? '起点' : 'Start')
+                : kind === 'end'
+                    ? (language === 'zh' ? '终点' : 'End')
+                    : kind === 'peak'
+                        ? (language === 'zh' ? '最高点' : 'Peak')
+                        : kind === 'low'
+                            ? (language === 'zh' ? '最低点' : 'Low')
+                            : `WP_${String(index + 1).padStart(2, '0')}`;
+            const fallbackName = kind === 'custom'
+                ? builtinFallback
+                : (getBuiltinWaypointDefaultName(kind, language) || builtinFallback);
+            blueprintWaypoints.push({
+                index: index + 1,
+                id: wp.id,
+                kind,
+                name: wp.name.trim() || fallbackName,
+                lat: wp.lat,
+                lon: wp.lon,
+                elevation: wp.elevation,
+                progress: wp.progress,
+                distanceKm: wp.distanceKm,
+                anchorPx: {
+                    x: Math.round(geo.anchorX * scaleX),
+                    y: Math.round(geo.anchorY * scaleY),
+                },
+                labelPx: geo.hasLabel
+                    ? {
+                        x: Math.round(geo.pillX * scaleX),
+                        y: Math.round(geo.pillY * scaleY),
+                        width: Math.round(geo.pillWidth * scaleX),
+                        height: Math.round(geo.pillHeight * scaleY),
+                    }
+                    : null,
+            });
+        });
+    }
+
+    if (hudMode) {
+        const isLightInk = resolveOutdoorOverlayLightInk(compositeContext, track, design, layout, palette, appearance.overlay, language);
+        const maskStrength = design.maskOpacity === undefined ? 0.45 : textMaskOpacity(design);
+
+        // 02_Scrim
+        pushGroup('02_Scrim', [
+            await captureLayer('Text_Mask', (ctx) => {
+                drawOutdoorOverlayScrim(
+                    ctx,
+                    track,
+                    design,
+                    layout,
+                    appearance.overlay,
+                    isLightInk,
+                    maskStrength,
+                    options.includeRoute !== false,
+                    options.includeTypography !== false,
+                    language,
+                );
+            }),
+        ]);
+        await captureMapLandmarks(appearance.overlay);
+
+        // 03_Route & 04_Waypoints
+        if (options.includeRoute !== false) {
+            const waypointsOwnEndpoints = design.showWaypoints !== false
+                && Boolean(design.waypoints?.some((item) => item.kind === 'start' || item.kind === 'end'));
+            const routeOptions = waypointsOwnEndpoints ? { ...appearance.overlay, showEndpoints: false } : appearance.overlay;
+            pushGroup('03_Route', [
+                await captureLayer('Track_Path', (ctx) => {
+                    drawOutdoorOverlayRoute(ctx, track, design, layout, palette, routeOptions, language);
+                }),
+            ]);
+
+            if (activeWaypoints.length > 0) {
+                const wpLayers: Array<FramePosterRenderedLayer | null> = [];
+                const wpAccent = appearance.routeColorMode === 'custom' ? appearance.routeColor : palette.route;
+                for (let index = 0; index < activeWaypoints.length; index += 1) {
+                    const wp = activeWaypoints[index];
+                    const bp = blueprintWaypoints[index];
+                    const label = sanitizeLayerLabel(bp?.name ?? wp.name, `Point_${index + 1}`);
+                    const layerName = `WP_${String(index + 1).padStart(2, '0')}_${label}`;
+                    wpLayers.push(await captureLayer(layerName, (ctx) => {
+                        drawRouteWaypoints(ctx, design, layout, palette, {
+                            accentColor: wpAccent,
+                            isLightInk,
+                            language,
+                            onlyWaypointId: wp.id,
+                        });
+                    }));
+                }
+                pushGroup('04_Waypoints', wpLayers);
+            }
+        }
+
+        // 05_Typography (HUD sections split into clean layers)
+        if (options.includeTypography !== false) {
+            const hudSectionEntries: Array<[string, Parameters<typeof drawOutdoorOverlayHud>[8]]> = [
+                ['Title', { title: true, hero: false, legend: false, stats: false, difficulty: false, watermark: false }],
+                ['Hero_Distance', { title: false, hero: true, legend: false, stats: false, difficulty: false, watermark: false }],
+                ['Elevation_Legend', { title: false, hero: false, legend: true, stats: false, difficulty: false, watermark: false }],
+                ['Stats', { title: false, hero: false, legend: false, stats: true, difficulty: false, watermark: false }],
+                ['Difficulty_Badge', { title: false, hero: false, legend: false, stats: false, difficulty: true, watermark: false }],
+                ['Watermark', { title: false, hero: false, legend: false, stats: false, difficulty: false, watermark: true }],
+            ];
+            const typoLayers: Array<FramePosterRenderedLayer | null> = [];
+            for (const [sectionName, sections] of hudSectionEntries) {
+                typoLayers.push(await captureLayer(sectionName, (ctx) => {
+                    drawOutdoorOverlayHud(ctx, track, design, layout, palette, appearance.overlay, language, isLightInk, sections);
+                }));
+            }
+            pushGroup('05_Typography', typoLayers);
+        }
+    } else {
+        const editorialPalette = appearance.inkMode === 'theme'
+            ? palette
+            : resolveEditorialTypographyPalette(compositeContext, layout, palette, appearance.inkMode);
+        const activeRouteColor = appearance.routeColorMode === 'custom' ? appearance.routeColor : palette.route;
+        const editorialTextEffect: EditorialTextEffect | undefined = appearance.textEffect !== 'none' && appearance.textEffectStrength > 0
+            ? {
+                effect: appearance.textEffect,
+                strength: appearance.textEffectStrength,
+                isLightInk: isLightColor(editorialPalette.ink),
+                scale: layout.poster?.scale ?? layout.width / 210,
+            }
+            : undefined;
+
+        // 02_Scrim
+        if (options.includeTypography !== false) {
+            pushGroup('02_Scrim', [
+                await captureLayer('Text_Mask', (ctx) => {
+                    drawTextBackground(ctx, layout, design, palette);
+                }),
+            ]);
+        }
+        await captureMapLandmarks();
+
+        // 03_Route & 04_Waypoints
+        if (options.includeRoute !== false) {
+            const waypointsOwnEndpoints = Boolean(design.posterRatio)
+                && design.showWaypoints !== false
+                && Boolean(design.waypoints?.some((item) => item.kind === 'start' || item.kind === 'end'));
+            const useStyledRoute = Boolean(design.posterRatio)
+                && (appearance.routeColorMode === 'elevation' || appearance.markerStyle !== 'none' || (appearance.showEndpoints && !waypointsOwnEndpoints));
+
+            pushGroup('03_Route', [
+                await captureLayer('Track_Path', (ctx) => {
+                    if (useStyledRoute) {
+                        const routeOptions = waypointsOwnEndpoints ? { ...appearance.overlay, showEndpoints: false } : appearance.overlay;
+                        drawOutdoorOverlayRoute(ctx, track, design, layout, palette, routeOptions, language);
+                    } else {
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.rect(0, 0, layout.width, layout.height);
+                        ctx.clip();
+                        ctx.lineCap = 'round';
+                        ctx.lineJoin = 'round';
+                        ctx.strokeStyle = activeRouteColor;
+                        ctx.lineWidth = Math.min(3, Math.max(0.8, design.routeWidth));
+                        for (const segment of track.displaySegments ?? track.segments) {
+                            if (segment.length < 2) continue;
+                            ctx.beginPath();
+                            segment.forEach((point, index) => {
+                                const p = layout.project(point);
+                                if (!index) ctx.moveTo(p.x, p.y);
+                                else ctx.lineTo(p.x, p.y);
+                            });
+                            if (hasSatelliteBackground(design) && mapLayerOpacity(design, palette) > 0) {
+                                ctx.save();
+                                ctx.strokeStyle = palette.paper;
+                                ctx.lineWidth += 0.65;
+                                ctx.stroke();
+                                ctx.restore();
+                            }
+                            ctx.stroke();
+                        }
+                        ctx.restore();
+                    }
+                }),
+            ]);
+
+            if (activeWaypoints.length > 0) {
+                const wpLayers: Array<FramePosterRenderedLayer | null> = [];
+                const wpLightInk = isLightColor(editorialPalette.ink);
+                for (let index = 0; index < activeWaypoints.length; index += 1) {
+                    const wp = activeWaypoints[index];
+                    const bp = blueprintWaypoints[index];
+                    const label = sanitizeLayerLabel(bp?.name ?? wp.name, `Point_${index + 1}`);
+                    const layerName = `WP_${String(index + 1).padStart(2, '0')}_${label}`;
+                    wpLayers.push(await captureLayer(layerName, (ctx) => {
+                        drawRouteWaypoints(ctx, design, layout, editorialPalette, {
+                            accentColor: activeRouteColor,
+                            isLightInk: wpLightInk,
+                            language,
+                            onlyWaypointId: wp.id,
+                        });
+                    }));
+                }
+                pushGroup('04_Waypoints', wpLayers);
+            }
+        }
+
+        // 05_Typography (Editorial sections split cleanly)
+        if (options.includeTypography !== false) {
+            const scale = layout.poster?.scale ?? layout.width / 210;
+            const typoLayers: Array<FramePosterRenderedLayer | null> = [];
+            typoLayers.push(await captureLayer('Title', (ctx) => {
+                drawHeading(ctx, track, design, editorialPalette, scale, layout, editorialTextEffect, 'title');
+            }));
+            if (design.subtitle.trim()) {
+                typoLayers.push(await captureLayer('Subtitle', (ctx) => {
+                    drawHeading(ctx, track, design, editorialPalette, scale, layout, editorialTextEffect, 'subtitle');
+                }));
+            }
+            if (design.showDifficulty) {
+                typoLayers.push(await captureLayer('Difficulty_Badge', (ctx) => {
+                    drawDifficultyStarBadge(ctx, track, layout, editorialPalette, {
+                        variant: 'editorial',
+                        language,
+                        levelOverride: design.difficultyLevel,
+                    });
+                }));
+            }
+            if (design.showStats) {
+                typoLayers.push(await captureLayer('Elevation_Profile', (ctx) => {
+                    drawElevation(ctx, track, editorialPalette, scale, composition, layout.poster, language, editorialTextEffect);
+                }));
+                typoLayers.push(await captureLayer('Stats', (ctx) => {
+                    drawStats(ctx, track, editorialPalette, scale, composition, layout.poster, language, design.visibleStats, editorialTextEffect);
+                }));
+            }
+            typoLayers.push(await captureLayer('Credits', (ctx) => {
+                drawCredits(ctx, track, layout, editorialPalette, scale, attribution, language, editorialTextEffect);
+            }));
+            pushGroup('05_Typography', typoLayers);
+        }
+    }
+
+    const fullBounds = getFrameMapLayout(layout).bounds;
+    const blueprint: FramePosterBlueprintMetadata = {
+        generator: 'TraceBloom',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        title: design.title.trim() || track.name,
+        subtitle: design.subtitle.trim(),
+        canvas: {
+            width,
+            height,
+            dpi: 300,
+            posterRatio: design.posterRatio ?? null,
+            typographyStyle: appearance.typographyStyle,
+            theme: design.theme,
+            language,
+        },
+        bounds: {
+            north: fullBounds.north,
+            south: fullBounds.south,
+            east: fullBounds.east,
+            west: fullBounds.west,
+        },
+        stats: {
+            distanceKm: track.distanceKm,
+            ascentM: track.ascentM,
+            durationSeconds: track.durationSeconds,
+            minElevation: track.minElevation,
+            maxElevation: track.maxElevation,
+            elevationSource: track.elevationSource ?? null,
+        },
+        waypoints: blueprintWaypoints,
+        layers: groups.flatMap((group) =>
+            group.layers.map((layer) => ({
+                group: group.name,
+                name: layer.name,
+                left: layer.left,
+                top: layer.top,
+                width: layer.width,
+                height: layer.height,
+                opacity: Number(layer.opacity.toFixed(3)),
+            })),
+        ),
+    };
+
+    // Release temporary scratch canvas memory promptly
+    scratchCanvas.width = 0;
+    scratchCanvas.height = 0;
+
+    return { width, height, compositeCanvas, groups, blueprint };
 }
 
 /** Create the full-resolution printable image for downloading or displaying. */
@@ -690,7 +1600,7 @@ export async function createFramePosterImage(track: FrameTrack, design: FrameDes
         onContourStatus: (status) => { contoursReady = status === 'ready' || status === 'empty' || (!design.showContours && status === 'off'); },
         onTerrainOverlayStatus: (status) => { terrainOverlayReady = status === 'ready' || status === 'empty' || ((!design.showTerrainOverlay || design.terrainShading === 0) && status === 'off'); },
     });
-    if (design.showMap && !design.photoDataUrl && !mapReady) throw new Error('FRAME_MAP_UNAVAILABLE');
+    if (design.showMap && !mapReady) throw new Error('FRAME_MAP_UNAVAILABLE');
     if (!contoursReady) throw new Error('FRAME_CONTOURS_UNAVAILABLE');
     if (!terrainOverlayReady) throw new Error('FRAME_TERRAIN_OVERLAY_UNAVAILABLE');
     const rawBlob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error('FRAME_EXPORT_FAILED')), 'image/png'));

@@ -76,22 +76,32 @@ export interface FramePosterLayoutMetadata {
     leftFadeEnd: number;
 }
 
-/** Wide and square posters keep a full heading above a data sidebar and right-hand map. */
-export function getFramePosterCanvasLayout(ratio: FramePosterRatio, composition: FrameComposition = 'classic', showStats = true) {
+/** Wide and square posters default to split, portrait to stacked; callers may explicitly force either structure. */
+export function getFramePosterCanvasLayout(
+    ratio: FramePosterRatio,
+    composition: FrameComposition = 'classic',
+    showStats = true,
+    layoutMode: 'auto' | 'stacked' | 'split' = 'auto',
+) {
     const { width, height } = getFramePosterDimensions(ratio);
     const scale = Math.min(width, height) / 210;
     const wide = width >= height;
+    const useSplit = layoutMode === 'split' || (layoutMode === 'auto' && wide);
     const margin = 14 * scale;
     const contentWidth = width - margin * 2;
-    if (wide) {
-        const mapX = width * (0.30 + 0.02 * (2 - Math.min(2, width / height)));
+    if (useSplit) {
+        const mapX = wide
+            ? width * (0.30 + 0.02 * (2 - Math.min(2, width / height)))
+            : width * 0.40;
         const mapWidth = width - 8 * scale - mapX;
-        const statsWidth = mapX - margin - 10 * scale;
+        const statsWidth = mapX - margin - (wide ? 10 : 8) * scale;
         const headingY = 36 * scale;
         const subtitleY = 48.89 * scale;
-        const elevation = { x: mapX + 5 * scale, y: height - 42 * scale, width: mapWidth - 10 * scale, height: 18 * scale };
+        const elevationInset = wide ? 5 * scale : 4 * scale;
+        const elevation = { x: mapX + elevationInset, y: height - 42 * scale, width: mapWidth - elevationInset * 2, height: 18 * scale };
         const mapTop = subtitleY + (composition === 'ridge' ? 21 : composition === 'summit' ? 15 : 9) * scale;
         const mapBottom = showStats ? elevation.y - 12 * scale : height - 25 * scale;
+        const statsHeight = wide ? 84 * scale : Math.min(132 * scale, Math.max(84 * scale, mapBottom - mapTop - 6 * scale));
         return {
             width, height,
             mapRect: { x: mapX, y: mapTop, width: mapWidth, height: mapBottom - mapTop },
@@ -99,25 +109,28 @@ export function getFramePosterCanvasLayout(ratio: FramePosterRatio, composition:
                 mode: 'split', scale, margin, headingY, headingSize: 21 * scale, headingWidth: contentWidth,
                 headingMaxLines: 1, headingLineHeight: 21 * scale, underlineY: 40.5 * scale, subtitleY,
                 elevation, elevationLabelY: elevation.y - 2 * scale,
-                stats: { x: margin, y: mapTop + 5 * scale, width: statsWidth, height: 84 * scale },
+                stats: { x: margin, y: mapTop + 5 * scale, width: statsWidth, height: statsHeight },
                 creditY: height - 12 * scale, fadeTopEnd: mapTop + 13 * scale,
                 fadeBottomStart: showStats ? elevation.y - 8 * scale : height - 24 * scale,
                 leftFadeEnd: mapX + 12 * scale,
             } satisfies FramePosterLayoutMetadata,
         };
     }
-    const headingY = 36 * scale;
-    const subtitleY = headingY + 12.89 * scale;
-    const statsY = height - 46 * scale;
-    const chartHeight = (composition === 'ridge' ? 24 : composition === 'summit' ? 16 : 18) * scale;
-    const elevation = { x: margin, y: statsY - (composition === 'classic' ? 10 : 7) * scale - chartHeight, width: contentWidth, height: chartHeight };
-    const stats = { x: margin, y: statsY, width: contentWidth, height: 25 * scale };
-    const mapTop = subtitleY + (composition === 'ridge' ? 21 : composition === 'summit' ? 15 : 9) * scale;
-    const mapBottom = showStats ? elevation.y - 14 * scale : height - 32 * scale;
-    const mapX = (composition === 'classic' ? 22 : 24) * scale;
+    const headingY = (wide ? 30 : 36) * scale;
+    const subtitleY = headingY + (wide ? 12 : 12.89) * scale;
+    const statsY = height - (wide ? 38 : 46) * scale;
+    const chartHeight = (wide
+        ? (composition === 'ridge' ? 20 : composition === 'summit' ? 14 : 15)
+        : (composition === 'ridge' ? 24 : composition === 'summit' ? 16 : 18)) * scale;
+    const elevationGap = (wide ? 7 : composition === 'classic' ? 10 : 7) * scale;
+    const elevation = { x: margin, y: statsY - elevationGap - chartHeight, width: contentWidth, height: chartHeight };
+    const stats = { x: margin, y: statsY, width: contentWidth, height: (wide ? 22 : 25) * scale };
+    const mapTop = subtitleY + (wide ? 7 : composition === 'ridge' ? 21 : composition === 'summit' ? 15 : 9) * scale;
+    const mapBottom = showStats ? elevation.y - (wide ? 10 : 14) * scale : height - (wide ? 24 : 32) * scale;
+    const mapX = (wide ? 20 : composition === 'classic' ? 22 : 24) * scale;
     return {
         width, height,
-        mapRect: { x: mapX, y: mapTop, width: width - mapX * 2, height: mapBottom - mapTop },
+        mapRect: { x: mapX, y: mapTop, width: width - mapX * 2, height: Math.max(40 * scale, mapBottom - mapTop) },
         poster: {
             mode: 'stacked', scale, margin, headingY, headingSize: 21 * scale,
             headingWidth: contentWidth, headingMaxLines: 1, headingLineHeight: 21 * scale,
@@ -125,7 +138,7 @@ export function getFramePosterCanvasLayout(ratio: FramePosterRatio, composition:
             elevation, elevationLabelY: elevation.y - 2 * scale, stats,
             creditY: height - 12 * scale,
             fadeTopEnd: mapTop + 13 * scale,
-            fadeBottomStart: showStats ? elevation.y - 12 * scale : height - 27 * scale,
+            fadeBottomStart: showStats ? elevation.y - (wide ? 9 : 12) * scale : height - (wide ? 22 : 27) * scale,
             leftFadeEnd: 0,
         } satisfies FramePosterLayoutMetadata,
     };

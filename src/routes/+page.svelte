@@ -2,7 +2,7 @@
     import { onDestroy, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
     import { base } from '$app/paths';
-    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Download, ShoppingBag, LoaderCircle, Link, Info, X } from '@lucide/svelte';
+    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Type, Download, ShoppingBag, LoaderCircle, Link, Info, X, Plus, Crosshair, Trash2, Star, Check, Search } from '@lucide/svelte';
     import { get } from 'svelte/store';
     import { _, locale } from 'svelte-i18n';
     import { BitsConfig } from 'bits-ui';
@@ -25,7 +25,7 @@
     import CreatorDialogs from '$lib/components/route-frame/creator-dialogs.svelte';
     import SaveImageDialog from '$lib/components/route-frame/save-image-dialog.svelte';
     import SiteSeo from '$lib/components/site-seo.svelte';
-    import { createSampleTrack, getFrameDisplayDurationSeconds, getFrameLayout } from '$lib/route-frame/track';
+    import { createSampleTrack, getFrameDisplayDurationSeconds, getFrameLayout, getPosterLayout } from '$lib/route-frame/track';
     import { readFrameTrackFile } from '$lib/route-frame/track-file';
     import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
     import { prepareFrameTrack } from '$lib/route-frame/prepare';
@@ -33,30 +33,42 @@
     import { resolveFrameElevation } from '$lib/route-frame/terrain';
     import { resetFrameTerrainFailures } from '$lib/route-frame/contours';
     import { resetFrameMapFailures } from '$lib/route-frame/map';
+    import { DEFAULT_FRAME_MAP_LANDMARK_CATEGORIES, FRAME_MAP_LANDMARK_CATEGORIES, getFrameMapLandmarkDefaultColor } from '$lib/route-frame/map-landmarks';
     import { formatFrameJourneySubtitle, getFrameJourneyAnchor, getFrameJourneyDates, type FrameJourneyLocation } from '$lib/route-frame/journey';
     import { createFramePosterImage, downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
-    import { FRAME_POSTER_PRESETS, FRAME_POSTER_DEFAULT_LONG_EDGE, FRAME_POSTER_MIN_LONG_EDGE, FRAME_POSTER_MAX_LONG_EDGE, getFramePosterPixelDimensions } from '$lib/route-frame/canvas';
+    import { downloadFramePosterPsd } from '$lib/route-frame/psd-export';
+    import { FRAME_POSTER_PRESETS, FRAME_POSTER_DEFAULT_LONG_EDGE, FRAME_POSTER_MIN_LONG_EDGE, FRAME_POSTER_MAX_LONG_EDGE, getFramePosterDimensions, getFramePosterPixelDimensions } from '$lib/route-frame/canvas';
+    import { createOverlayOptions, DEFAULT_ROUTE_CUSTOM_COLOR, estimateOverlayDifficulty, FRAME_DEFAULT_STATS, FRAME_STAT_IDS, getOverlayElevationGradientCss, getOverlayHudDragBounds, getOverlayRouteDragBounds, getOverlayRouteLayout, hasGeographicBackground, normalizeFrameVisibleStats, OVERLAY_ELEVATION_PALETTE_IDS, OVERLAY_MAX_STATS, OVERLAY_PRESETS, OVERLAY_STAT_IDS, resolvePosterAppearance, ROUTE_CUSTOM_COLORS, STUDIO_PRESET_IDS, STUDIO_PRESETS } from '$lib/route-frame/overlay';
+    import { getFrameTypographyLabels } from '$lib/i18n/route-frame-typography';
+    import { BUILTIN_WAYPOINT_KINDS, buildTrackWaypointCandidates, computeDefaultWaypointOffset, createBuiltinWaypoint, createInitialTrackWaypoints, createWaypointFromTrackWaypoint, createWaypointId, DEFAULT_BUILTIN_WAYPOINT_KINDS, getAllWaypointScreenGeometries, getBuiltinWaypointDefaultName, sampleTrackAtProgress, snapNormalizedPointToTrack, WAYPOINT_KIND_COLORS, waypointHasVisibleLabel, type BuiltinWaypointKind, type TrackWaypointCandidate } from '$lib/route-frame/waypoints';
     import { CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, getFrameTheme } from '$lib/route-frame/themes';
+    import { getFrameThemeArtwork, getFrameUiIconMarkup } from '$lib/route-frame/presentation';
     import { localePreferenceCookie } from '$lib/i18n/preference';
-    import type { FramePosterRatio, FrameContourStatus, FrameDesign, FrameFinish, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameView } from '$lib/route-frame/types';
+    import type { FrameInkMode, FrameOverlayElevationPalette, FrameOverlayMarkerStyle, FrameOverlayOptions, FramePosterRatio, FrameRouteColorMode, FrameStatId, FrameStudioPresetId, FrameTextEffect, FrameTypographyLayout, FrameContourStatus, FrameDesign, FrameFinish, FrameMapLandmarkCategory, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameView, FrameWaypoint } from '$lib/route-frame/types';
 
-    let track = $state(createSampleTrack());
+    const initialTrack = createSampleTrack();
+    let track = $state(initialTrack);
     let trackFileInput = $state<HTMLInputElement | null>(null);
     let photoFileInput = $state<HTMLInputElement | null>(null);
-    let openSections = $state(['source', 'style', 'layers', 'canvas']);
+    let openSections = $state(['source', 'presets', 'canvas', 'backdrop', 'route', 'waypoints', 'typography']);
     const isMobile = new MediaQuery('(max-width: 800px)', false);
-    type MobileTool = 'source' | 'style' | 'layers' | 'settings';
+    type MobileTool = 'source' | 'style' | 'layers' | 'typography' | 'settings';
     let mobileTool = $state<MobileTool>('source');
     let mobileSettingsOpen = $state(false);
     let mobileReturnFocus: HTMLElement | undefined;
     const mobileToolSections: Record<MobileTool, string[]> = {
-        source: ['source'], style: ['style'], layers: ['layers'], settings: ['canvas'],
+        source: ['source'],
+        style: ['presets', 'route', 'waypoints'],
+        layers: ['backdrop'],
+        typography: ['typography'],
+        settings: ['canvas'],
     };
     const mobileTools = [
         { id: 'source', label: 'route-frame-mobile-source', title: 'route-frame-source', icon: MapPin },
-        { id: 'style', label: 'route-frame-mobile-style', title: 'route-frame-style', icon: SwatchBook },
-        { id: 'layers', label: 'route-frame-mobile-layers', title: 'route-frame-layers', icon: Layers },
-        { id: 'settings', label: 'route-frame-mobile-settings', title: 'route-frame-mobile-settings-title', icon: PanelsTopLeft },
+        { id: 'style', label: 'route-frame-mobile-style', title: 'route-frame-section-presets', icon: SwatchBook },
+        { id: 'layers', label: 'route-frame-mobile-layers', title: 'route-frame-section-backdrop', icon: Layers },
+        { id: 'typography', label: 'route-frame-mobile-typography', title: 'route-frame-section-typography', icon: Type },
+        { id: 'settings', label: 'route-frame-mobile-settings', title: 'route-frame-section-canvas', icon: PanelsTopLeft },
     ] as const;
     const mobileSheetTitle = $derived(mobileTools.find((tool) => tool.id === mobileTool)!.title);
 
@@ -72,8 +84,8 @@
         title: get(_)('route-frame-sample-title'),
         subtitle: sampleJourneySubtitle(),
         theme: 'midnight', composition: 'classic', finish: 'black', size: 'A4',
-        relief: 1, routeWidth: 1.6, showStats: true,
-        showMap: true, mapStyle: 'vector', mapContrast: 50, satelliteOpacity: 85,
+        relief: 1, routeWidth: 1.6, showStats: true, showDifficulty: true, difficultyLevel: null, visibleStats: [...FRAME_DEFAULT_STATS],
+        showMap: true, mapStyle: 'vector', mapContrast: 50, mapOpacity: 100, satelliteOpacity: 85,
         showContours: false, contourDensity: 3, showTerrainOverlay: false, terrainStyle: 'hillshade', terrainShading: 3,
         showTerrain3d: false, terrain3dStrength: 3, photoDataUrl: null,
         photoSaturation: 50, photoOpacity: 50, maskOpacity: 100,
@@ -88,12 +100,126 @@
     let locationGeneration = 0;
     type OutputMode = 'poster' | 'frame';
     let outputMode = $state<OutputMode>('poster');
+    let showMapLandmarks = $state(false);
+    let mapLandmarkCategories = $state<FrameMapLandmarkCategory[]>([...DEFAULT_FRAME_MAP_LANDMARK_CATEGORIES]);
+    let mapLandmarkColor = $state<string>();
+    let typographyLayout = $state<FrameTypographyLayout>('stacked');
+    let typographyLayoutExplicit = $state(false);
+    let routeColorMode = $state<FrameRouteColorMode>('theme');
+    let routeColor = $state<string>(DEFAULT_ROUTE_CUSTOM_COLOR);
+    let inkMode = $state<FrameInkMode>('theme');
+    let textEffect = $state<FrameTextEffect>('none');
+    let textEffectStrength = $state(60);
+    let elevationPalette = $state<FrameOverlayElevationPalette>('outdoor-classic');
+    let markerStyle = $state<FrameOverlayMarkerStyle>('none');
+    let showEndpoints = $state(false);
+    let showWaypoints = $state(true);
+    let waypointPickMode = $state(false);
+    let trackWaypointPickerOpen = $state(false);
+    let trackWaypointSearch = $state('');
+    let activePreset = $state<FrameStudioPresetId | null>('midnight-editorial');
+    let overlay = $state<FrameOverlayOptions>(createOverlayOptions('scenic-loop'));
     let posterRatio = $state<FramePosterRatio>('2:3');
+    const initialLanguage = get(locale) === 'zh' ? 'zh' as const : 'en' as const;
+    let waypoints = $state<FrameWaypoint[]>(
+        createInitialTrackWaypoints(
+            initialTrack,
+            getPosterLayout(initialTrack, '2:3', 'classic', true, 'stacked'),
+            initialLanguage,
+            DEFAULT_BUILTIN_WAYPOINT_KINDS,
+        ),
+    );
     let posterLongEdge = $state(FRAME_POSTER_DEFAULT_LONG_EDGE);
     const posterResolution = $derived(getFramePosterPixelDimensions(posterRatio, posterLongEdge));
     const minimumResolution = $derived(getFramePosterPixelDimensions(posterRatio, FRAME_POSTER_MIN_LONG_EDGE));
     const maximumResolution = $derived(getFramePosterPixelDimensions(posterRatio, FRAME_POSTER_MAX_LONG_EDGE));
-    const flatDesign: FrameDesign = $derived(outputMode === 'poster' ? { ...design, posterRatio } : { ...design });
+    const effectiveTypographyLayout = $derived.by<FrameTypographyLayout>(() => {
+        if (typographyLayout === 'hud') return 'hud';
+        if (typographyLayoutExplicit) return typographyLayout;
+        const dims = getFramePosterDimensions(posterRatio);
+        return dims.width >= dims.height ? 'split' : 'stacked';
+    });
+    const flatDesign: FrameDesign = $derived(outputMode === 'poster'
+        ? {
+            ...design,
+            visibleStats: design.visibleStats ? [...design.visibleStats] : undefined,
+            showMapLandmarks: showMapLandmarks && design.showMap && design.mapStyle !== 'satellite',
+            mapLandmarkCategories: [...mapLandmarkCategories],
+            mapLandmarkColor,
+            posterRatio,
+            posterStyle: effectiveTypographyLayout === 'hud' ? 'outdoor-overlay' : 'editorial',
+            typographyStyle: effectiveTypographyLayout === 'hud' ? 'hud' : 'editorial',
+            typographyLayout: typographyLayoutExplicit || effectiveTypographyLayout === 'hud' ? effectiveTypographyLayout : undefined,
+            textEffect,
+            textEffectStrength,
+            routeColorMode,
+            routeColor,
+            inkMode,
+            elevationPalette,
+            markerStyle,
+            showEndpoints,
+            showWaypoints,
+            waypoints: waypoints.map((item) => ({ ...item })),
+            showTitle: overlay.showTitle,
+            showElevationLegend: overlay.showElevationLegend,
+            weatherText: overlay.weatherText,
+            routeBox: overlay.routeBox ? { ...overlay.routeBox } : undefined,
+            hudPosition: overlay.hudPosition ? { ...overlay.hudPosition } : undefined,
+            overlay: {
+                ...overlay,
+                routeBox: overlay.routeBox ? { ...overlay.routeBox } : undefined,
+                hudPosition: overlay.hudPosition ? { ...overlay.hudPosition } : undefined,
+            },
+        }
+        : { ...design, visibleStats: design.visibleStats ? [...design.visibleStats] : undefined, posterStyle: 'editorial', typographyStyle: 'editorial', typographyLayout: undefined, textEffect: 'none', routeColorMode: 'theme', inkMode: 'theme', markerStyle: 'none', showEndpoints: false, showWaypoints: false, waypoints: undefined, overlay: undefined });
+    const resolvedAppearance = $derived(resolvePosterAppearance(flatDesign));
+    const hudActive = $derived(outputMode === 'poster' && resolvedAppearance.typographyStyle === 'hud');
+    const geoLocked = $derived(hasGeographicBackground(design));
+    const resolvedOverlay = $derived(resolvedAppearance.overlay);
+    const activePosterLayout = $derived.by(() => {
+        if (hudActive) {
+            const dimensions = getFramePosterDimensions(posterRatio);
+            return getOverlayRouteLayout(track, dimensions.width, dimensions.height, resolvedOverlay.routeBox);
+        }
+        return getPosterLayout(track, posterRatio, design.composition ?? 'classic', design.showStats, resolvedAppearance.editorialLayout);
+    });
+    const waypointHandles = $derived.by(() => {
+        if (outputMode !== 'poster' || !showWaypoints || !waypoints.length) return [];
+        const layout = activePosterLayout;
+        return getAllWaypointScreenGeometries(waypoints, layout, design.routeWidth).map((geo) => ({
+            id: geo.id,
+            name: geo.name,
+            hasLabel: geo.hasLabel,
+            draggableAnchor: geo.draggableAnchor,
+            anchorNormX: geo.anchorNormX,
+            anchorNormY: geo.anchorNormY,
+            labelBounds: geo.labelBounds,
+        }));
+    });
+    const trackHasElevation = $derived(track.minElevation !== null || track.maxElevation !== null);
+    const autoDifficulty = $derived(estimateOverlayDifficulty(track));
+    const activeDifficultyLevel = $derived<1 | 2 | 3 | 4 | 5>(
+        design.difficultyLevel && design.difficultyLevel >= 1 && design.difficultyLevel <= 5
+            ? design.difficultyLevel
+            : autoDifficulty.level,
+    );
+    const difficultyLevels = [1, 2, 3, 4, 5] as const;
+    const availableStatIds = $derived<readonly FrameStatId[]>(hudActive ? OVERLAY_STAT_IDS : FRAME_STAT_IDS);
+    const activeSelectedStats = $derived<readonly FrameStatId[]>(
+        hudActive
+            ? resolvedOverlay.visibleStats
+            : normalizeFrameVisibleStats(design.visibleStats),
+    );
+    const overlayDragBounds = $derived.by(() => {
+        if (!hudActive) return undefined;
+        const dimensions = getFramePosterDimensions(posterRatio);
+        const hasTitle = resolvedOverlay.showTitle && (design.title.trim() || track.name).length > 0;
+        const hasLegend = resolvedOverlay.showElevationLegend && track.minElevation !== null && track.maxElevation !== null;
+        return {
+            route: getOverlayRouteDragBounds(track, dimensions.width, dimensions.height, resolvedOverlay.routeBox),
+            hud: getOverlayHudDragBounds(dimensions.width, dimensions.height, resolvedOverlay, hasTitle, hasLegend, design.showStats),
+        };
+    });
     let view: FrameView = $state('perspective');
     let preview: FramePreview | undefined = $state();
     let posterPreview: PosterPreview | undefined = $state();
@@ -114,14 +240,14 @@
     let photoImporting = $state(false);
     let uploadError = $state('');
     let photoError = $state(false);
-    let exportState: 'idle' | 'poster' = $state('idle');
+    let exportState: 'idle' | 'poster' | 'psd' = $state('idle');
     let purchaseOpen = $state(false);
     let aboutOpen = $state(false);
-    let exportNotice: 'success' | 'error' | null = $state(null);
+    let exportNotice: 'success' | 'error' | 'psd-success' | 'psd-error' | null = $state(null);
     let saveImage = $state<{ src: string; fileName: string } | null>(null);
     let exportReturnFocus = $state<HTMLElement | undefined>();
     $effect(() => {
-        if (exportNotice !== 'success') return;
+        if (exportNotice !== 'success' && exportNotice !== 'psd-success') return;
         const timeout = setTimeout(() => { exportNotice = null; }, 4_000);
         return () => clearTimeout(timeout);
     });
@@ -136,18 +262,18 @@
     let terrainFailure = $state<FrameTerrainFailure>();
     let contourIntervalM = $state<number | undefined>();
     let mapRevision = $state(0);
-    const mapReady = $derived(!design.showMap || !!design.photoDataUrl || (['ready'] as MapStatus[]).includes(mapStatus));
+    const mapReady = $derived(!design.showMap || (['ready'] as MapStatus[]).includes(mapStatus));
     const contoursReady = $derived(!design.showContours || contourStatus === 'ready' || contourStatus === 'empty');
     const terrainOverlayReady = $derived(!design.showTerrainOverlay || design.terrainShading === 0 || terrainOverlayStatus === 'ready' || terrainOverlayStatus === 'empty');
     const terrainReady = $derived(outputMode !== 'frame' || webglUnavailable || !design.showTerrain3d || terrainStatus === 'ready' || terrainStatus === 'empty');
     const previewReady = $derived(outputMode === 'poster' || webglUnavailable ? posterReady : sceneReady && terrainReady && terrainOverlayReady);
-    const previewFailed = $derived((posterPreviewError && (outputMode === 'poster' || webglUnavailable)) || (design.showMap && !design.photoDataUrl && mapStatus === 'unavailable') || (design.showContours && contourStatus === 'unavailable') || (design.showTerrainOverlay && terrainOverlayStatus === 'unavailable') || (outputMode === 'frame' && !webglUnavailable && terrainStatus === 'unavailable'));
+    const previewFailed = $derived((posterPreviewError && (outputMode === 'poster' || webglUnavailable)) || (design.showMap && mapStatus === 'unavailable') || (design.showContours && contourStatus === 'unavailable') || (design.showTerrainOverlay && terrainOverlayStatus === 'unavailable') || (outputMode === 'frame' && !webglUnavailable && terrainStatus === 'unavailable'));
     const previewLoading = $derived(importing || photoImporting || (!previewReady && !previewFailed));
     const previewLoadingLabel = $derived.by(() => {
         if (importing) return linkFetching ? 'route-frame-link-fetching' : elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing';
         if (photoImporting) return 'route-frame-photo-loading';
         if (outputMode === 'frame' && !webglUnavailable && design.showTerrain3d && terrainStatus === 'loading') return 'route-frame-terrain3d-loading';
-        if (design.showMap && !design.photoDataUrl && mapStatus === 'loading') return design.mapStyle === 'satellite' ? 'route-frame-satellite-loading' : 'route-frame-map-loading';
+        if (design.showMap && mapStatus === 'loading') return design.mapStyle === 'satellite' ? 'route-frame-satellite-loading' : 'route-frame-map-loading';
         if (design.showContours && contourStatus === 'loading') return 'route-frame-contours-loading';
         if (design.showTerrainOverlay && terrainOverlayStatus === 'loading') return 'route-frame-terrain-overlay-loading';
         return 'route-frame-updating';
@@ -171,12 +297,377 @@
     function selectTheme(theme: FrameTheme) {
         if (exportState !== 'idle') return;
         design.theme = theme;
+        activePreset = null;
         themePickerOpen = false;
     }
+
+    function applyStudioPreset(presetId: FrameStudioPresetId) {
+        if (exportState !== 'idle') return;
+        const preset = STUDIO_PRESETS[presetId];
+        activePreset = presetId;
+        typographyLayout = preset.typographyLayout;
+        typographyLayoutExplicit = !preset.autoEditorialLayout && preset.typographyLayout !== 'hud';
+        design.theme = preset.theme;
+        design.showMap = preset.showMap;
+        design.mapStyle = preset.mapStyle;
+        design.mapOpacity = preset.mapOpacity;
+        if (preset.mapStyle === 'satellite') design.satelliteOpacity = preset.mapOpacity;
+        design.showTerrainOverlay = preset.showTerrainOverlay;
+        design.showContours = preset.showContours;
+        routeColorMode = preset.routeColorMode;
+        routeColor = preset.routeColor;
+        elevationPalette = preset.elevationPalette;
+        markerStyle = preset.markerStyle;
+        showEndpoints = preset.showEndpoints;
+        inkMode = preset.inkMode;
+        textEffect = preset.textEffect;
+        textEffectStrength = preset.textEffectStrength;
+        design.photoSaturation = preset.photoSaturation;
+        design.photoOpacity = preset.photoOpacity;
+        design.maskOpacity = preset.maskOpacity;
+        overlay = {
+            ...overlay,
+            preset: presetId === 'sky-corner' ? 'sky-corner' : 'scenic-loop',
+            showTitle: preset.showTitle,
+            showElevationLegend: preset.showElevationLegend,
+            routeBox: { ...preset.routeBox },
+            hudPosition: { ...preset.hudPosition },
+        };
+        invalidateBackground();
+        invalidateContours();
+        invalidateTerrainOverlay();
+    }
+
+    function selectTypographyLayout(next: FrameTypographyLayout) {
+        if (exportState !== 'idle') return;
+        if (next === effectiveTypographyLayout && (next === 'hud' || typographyLayoutExplicit)) return;
+        typographyLayout = next;
+        typographyLayoutExplicit = next !== 'hud';
+        activePreset = null;
+        if (next === 'hud' && design.photoDataUrl && inkMode === 'theme') {
+            inkMode = 'auto';
+        }
+        invalidateBackground();
+    }
+
+    function setRouteColorMode(mode: FrameRouteColorMode) {
+        if (mode === routeColorMode || exportState !== 'idle') return;
+        routeColorMode = mode;
+        activePreset = null;
+    }
+
+    function setCustomRouteColor(color: string) {
+        if (exportState !== 'idle') return;
+        routeColor = color.toUpperCase();
+        routeColorMode = 'custom';
+        activePreset = null;
+    }
+
+    function setTextEffect(effect: FrameTextEffect) {
+        if (effect === textEffect || exportState !== 'idle') return;
+        textEffect = effect;
+        activePreset = null;
+    }
+
+    function changeTextEffectStrength(value: number) {
+        if (exportState !== 'idle') return;
+        const strength = Math.min(100, Math.max(0, Math.round(Number.isFinite(value) ? value : 60)));
+        if (strength === textEffectStrength) return;
+        textEffectStrength = strength;
+        activePreset = null;
+    }
+
+    function toggleVisibleStat(statId: FrameStatId) {
+        if (exportState !== 'idle') return;
+        const current = [...(design.visibleStats ?? FRAME_DEFAULT_STATS)];
+        if (hudActive) {
+            if (statId === 'distance') return;
+            const hasDistance = current.includes('distance');
+            const subStats = current.filter((id) => id !== 'distance');
+            if (subStats.includes(statId)) {
+                const nextSub = subStats.filter((id) => id !== statId);
+                design.visibleStats = hasDistance ? ['distance', ...nextSub] : nextSub;
+            } else if (subStats.length < OVERLAY_MAX_STATS) {
+                const nextSub = [...subStats, statId];
+                design.visibleStats = hasDistance ? ['distance', ...nextSub] : nextSub;
+            }
+            return;
+        }
+        const editorialStats = normalizeFrameVisibleStats(current);
+        if (editorialStats.includes(statId)) {
+            design.visibleStats = editorialStats.filter((id) => id !== statId);
+        } else if (editorialStats.length < OVERLAY_MAX_STATS) {
+            design.visibleStats = [...editorialStats, statId];
+        }
+    }
+
+    function setOverlayMarkerStyle(style: FrameOverlayMarkerStyle) {
+        if (exportState !== 'idle') return;
+        markerStyle = style;
+        activePreset = null;
+    }
+
+    function setOverlayInkMode(mode: FrameInkMode) {
+        if (exportState !== 'idle') return;
+        inkMode = mode;
+        activePreset = null;
+    }
+
+    function setOverlayElevationPalette(paletteId: FrameOverlayElevationPalette) {
+        if (exportState !== 'idle') return;
+        elevationPalette = paletteId;
+        activePreset = null;
+    }
+
+    function moveOverlayHud(deltaX: number, deltaY: number) {
+        if (exportState !== 'idle') return;
+        const current = resolvedOverlay.hudPosition;
+        overlay = {
+            ...overlay,
+            hudPosition: {
+                ...current,
+                x: Number(Math.min(0.72, Math.max(0.02, current.x + deltaX)).toFixed(4)),
+                y: Number(Math.min(0.82, Math.max(0.02, current.y + deltaY)).toFixed(4)),
+            },
+        };
+    }
+
+    function moveOverlayRoute(deltaX: number, deltaY: number) {
+        if (exportState !== 'idle' || geoLocked) return;
+        const current = resolvedOverlay.routeBox;
+        overlay = {
+            ...overlay,
+            routeBox: {
+                ...current,
+                x: Number(Math.min(0.94, Math.max(0.06, current.x + deltaX)).toFixed(4)),
+                y: Number(Math.min(0.94, Math.max(0.06, current.y + deltaY)).toFixed(4)),
+            },
+        };
+    }
+
+    function scaleOverlayRoute(nextScale: number) {
+        if (exportState !== 'idle' || geoLocked) return;
+        const current = resolvedOverlay.routeBox;
+        const clamped = Number(Math.min(0.95, Math.max(0.18, nextScale)).toFixed(3));
+        if (clamped === current.scale) return;
+        overlay = {
+            ...overlay,
+            routeBox: { ...current, scale: clamped },
+        };
+    }
+
+    function resetOverlayLayout() {
+        if (exportState !== 'idle') return;
+        const base = OVERLAY_PRESETS[resolvedOverlay.preset];
+        overlay = {
+            ...overlay,
+            routeBox: { ...base.routeBox },
+            hudPosition: { ...base.hudPosition },
+        };
+    }
+
+    const trackWaypointCandidates = $derived.by(() => buildTrackWaypointCandidates(track));
+    const filteredTrackWaypointCandidates = $derived.by(() => {
+        const q = trackWaypointSearch.trim().toLowerCase();
+        if (!q) return trackWaypointCandidates;
+        return trackWaypointCandidates.filter((item) => item.raw.name.toLowerCase().includes(q));
+    });
+    const pickedFileWaypointCount = $derived(waypoints.filter((item) => Boolean(item.fileKey)).length);
+
+    function isTrackWaypointSelected(key: string): boolean {
+        return waypoints.some((item) => item.fileKey === key);
+    }
+
+    function toggleTrackWaypointCandidate(candidate: TrackWaypointCandidate) {
+        if (exportState !== 'idle') return;
+        if (isTrackWaypointSelected(candidate.key)) {
+            waypoints = waypoints.filter((item) => item.fileKey !== candidate.key);
+            return;
+        }
+        const created = createWaypointFromTrackWaypoint(
+            track,
+            activePosterLayout,
+            candidate.raw,
+            existingWaypointAnchors(),
+            candidate.key,
+            candidate.snapped,
+        );
+        waypoints = [...waypoints, created];
+        showWaypoints = true;
+        waypointPickMode = false;
+    }
+
+    function existingWaypointAnchors() {
+        const layout = activePosterLayout;
+        return getAllWaypointScreenGeometries(waypoints, layout, design.routeWidth).map((geo, index) => ({
+            anchorNormX: geo.anchorNormX,
+            anchorNormY: geo.anchorNormY,
+            labelX: geo.anchorNormX + waypoints[index].labelOffsetX,
+            labelY: geo.anchorNormY + waypoints[index].labelOffsetY,
+        }));
+    }
+
+    function hasBuiltinWaypointKind(kind: BuiltinWaypointKind): boolean {
+        return waypoints.some((item) => item.kind === kind);
+    }
+
+    function activeBuiltinWaypointKinds(): BuiltinWaypointKind[] {
+        return BUILTIN_WAYPOINT_KINDS.filter((kind) => hasBuiltinWaypointKind(kind));
+    }
+
+    function toggleBuiltinWaypoint(kind: BuiltinWaypointKind) {
+        if (exportState !== 'idle') return;
+        if (hasBuiltinWaypointKind(kind)) {
+            waypoints = waypoints.filter((item) => item.kind !== kind);
+            return;
+        }
+        const created = createBuiltinWaypoint(track, activePosterLayout, kind, language, existingWaypointAnchors());
+        if (!created) return;
+        // Keep built-in waypoints ordered before custom waypoints
+        const builtins = [...waypoints.filter((item) => item.kind && item.kind !== 'custom'), created]
+            .sort((a, b) => BUILTIN_WAYPOINT_KINDS.indexOf(a.kind as BuiltinWaypointKind) - BUILTIN_WAYPOINT_KINDS.indexOf(b.kind as BuiltinWaypointKind));
+        const customs = waypoints.filter((item) => !item.kind || item.kind === 'custom');
+        waypoints = [...builtins, ...customs];
+        showWaypoints = true;
+    }
+
+    function addWaypointAtSmartSpot() {
+        if (exportState !== 'idle') return;
+        const layout = activePosterLayout;
+        const customCount = waypoints.filter((item) => !item.kind || item.kind === 'custom').length;
+        const candidates = [0.5, 0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.1, 0.9, 0.42, 0.58, 0.2];
+        const fallbackProgress = 0.08 + (((customCount + 1) * 0.6180339887) % 1) * 0.84;
+        const progress = candidates.find((p) => waypoints.every((item) => Math.abs(item.progress - p) >= 0.07)) ?? fallbackProgress;
+        const snapped = sampleTrackAtProgress(track, progress);
+        const defaultName = $_('route-frame-waypoints-default-name', { values: { index: customCount + 1 } });
+        const projected = layout.project(snapped);
+        const anchorNormX = Math.min(0.98, Math.max(0.02, projected.x / Math.max(1, layout.width)));
+        const anchorNormY = Math.min(0.98, Math.max(0.02, projected.y / Math.max(1, layout.height)));
+        const offset = computeDefaultWaypointOffset(anchorNormX, anchorNormY, existingWaypointAnchors());
+        waypoints = [
+            ...waypoints,
+            {
+                id: createWaypointId(),
+                kind: 'custom',
+                name: defaultName,
+                lat: snapped.lat,
+                lon: snapped.lon,
+                elevation: snapped.elevation,
+                progress: snapped.progress,
+                distanceKm: snapped.distanceKm,
+                showElevation: true,
+                labelOffsetX: offset.labelOffsetX,
+                labelOffsetY: offset.labelOffsetY,
+                source: 'manual',
+            },
+        ];
+        showWaypoints = true;
+        waypointPickMode = false;
+    }
+
+    function addWaypointFromCanvasPick(normX: number, normY: number) {
+        if (exportState !== 'idle') {
+            waypointPickMode = false;
+            return;
+        }
+        const snapped = snapNormalizedPointToTrack(track, activePosterLayout, normX, normY);
+        const anchorNormX = snapped.anchorNormX ?? normX;
+        const anchorNormY = snapped.anchorNormY ?? normY;
+        const offset = computeDefaultWaypointOffset(anchorNormX, anchorNormY, existingWaypointAnchors());
+        const customCount = waypoints.filter((item) => !item.kind || item.kind === 'custom').length;
+        const defaultName = $_('route-frame-waypoints-default-name', { values: { index: customCount + 1 } });
+        waypoints = [
+            ...waypoints,
+            {
+                id: createWaypointId(),
+                kind: 'custom',
+                name: defaultName,
+                lat: snapped.lat,
+                lon: snapped.lon,
+                elevation: snapped.elevation,
+                progress: snapped.progress,
+                distanceKm: snapped.distanceKm,
+                showElevation: true,
+                labelOffsetX: offset.labelOffsetX,
+                labelOffsetY: offset.labelOffsetY,
+                source: 'manual',
+            },
+        ];
+        showWaypoints = true;
+        waypointPickMode = false;
+    }
+
+    function snapWaypointAnchorOnCanvas(normX: number, normY: number): { x: number; y: number } {
+        const snapped = snapNormalizedPointToTrack(track, activePosterLayout, normX, normY);
+        return {
+            x: snapped.anchorNormX ?? normX,
+            y: snapped.anchorNormY ?? normY,
+        };
+    }
+
+    function moveWaypointAnchor(id: string, normX: number, normY: number) {
+        if (exportState !== 'idle') return;
+        const snapped = snapNormalizedPointToTrack(track, activePosterLayout, normX, normY);
+        waypoints = waypoints.map((item) => item.id === id
+            ? {
+                ...item,
+                lat: snapped.lat,
+                lon: snapped.lon,
+                elevation: snapped.elevation,
+                progress: snapped.progress,
+                distanceKm: snapped.distanceKm,
+            }
+            : item);
+    }
+
+    function slideWaypointProgress(id: string, progressPercent: number) {
+        if (exportState !== 'idle') return;
+        const snapped = sampleTrackAtProgress(track, progressPercent / 100);
+        waypoints = waypoints.map((item) => item.id === id
+            ? {
+                ...item,
+                lat: snapped.lat,
+                lon: snapped.lon,
+                elevation: snapped.elevation,
+                progress: snapped.progress,
+                distanceKm: snapped.distanceKm,
+            }
+            : item);
+    }
+
+    function moveWaypointLabel(id: string, deltaX: number, deltaY: number) {
+        if (exportState !== 'idle') return;
+        waypoints = waypoints.map((item) => item.id === id
+            ? {
+                ...item,
+                labelOffsetX: Number(Math.min(0.45, Math.max(-0.45, item.labelOffsetX + deltaX)).toFixed(4)),
+                labelOffsetY: Number(Math.min(0.45, Math.max(-0.45, item.labelOffsetY + deltaY)).toFixed(4)),
+            }
+            : item);
+    }
+
+    function updateWaypointName(id: string, name: string) {
+        waypoints = waypoints.map((item) => item.id === id ? { ...item, name: name.slice(0, 40) } : item);
+    }
+
+    function toggleWaypointElevation(id: string, checked: boolean) {
+        waypoints = waypoints.map((item) => item.id === id ? { ...item, showElevation: checked } : item);
+    }
+
+    function removeWaypoint(id: string) {
+        if (exportState !== 'idle') return;
+        waypoints = waypoints.filter((item) => item.id !== id);
+    }
+
+    const overlayMarkerOptions: FrameOverlayMarkerStyle[] = ['none', 'circle', 'pin-arrows'];
+    const overlayInkOptions: FrameInkMode[] = ['theme', 'auto', 'dark', 'light'];
+    const routeColorOptions: FrameRouteColorMode[] = ['theme', 'custom', 'elevation'];
+    const typographyLayoutOptions: FrameTypographyLayout[] = ['stacked', 'split', 'hud'];
+    const textEffectOptions: FrameTextEffect[] = ['none', 'shadow', 'stroke'];
     const finishes: FrameFinish[] = ['black', 'oak', 'white'];
     const mapStyles = ['vector', 'satellite'] as const;
     const terrainStyles = ['hillshade', 'layered'] as const;
-    const satelliteEnabled = false;
+    const satelliteEnabled = true;
     const views: FrameView[] = ['front', 'perspective', 'side'];
 
     function resetCanvasView() {
@@ -202,8 +693,8 @@
         untrack(() => {
             posterReady = false;
             posterPreviewError = false;
-            if (exportNotice === 'error') exportNotice = null;
-            mapStatus = currentDesign.showMap && !currentDesign.photoDataUrl ? 'loading' : 'off';
+            if (exportNotice === 'error' || exportNotice === 'psd-error') exportNotice = null;
+            mapStatus = currentDesign.showMap ? 'loading' : 'off';
             satelliteDetails = undefined;
             contourStatus = currentDesign.showContours ? 'loading' : 'off';
             terrainOverlayStatus = currentDesign.showTerrainOverlay ? 'loading' : 'off';
@@ -271,7 +762,7 @@
         sceneReady = false;
         posterReady = false;
         exportNotice = null;
-        mapStatus = design.showMap && !design.photoDataUrl ? 'loading' : 'off';
+        mapStatus = design.showMap ? 'loading' : 'off';
     }
 
     function changePosterRatio(value: string) {
@@ -295,27 +786,57 @@
 
     function changeMap(enabled: boolean) {
         design.showMap = enabled;
+        activePreset = null;
+        if (enabled && design.photoDataUrl && (design.photoOpacity ?? 50) >= 95) {
+            design.photoOpacity = 55;
+        }
         invalidateBackground();
     }
 
     function changeMapStyle(style: FrameMapStyleMode) {
-        if (style === (design.mapStyle ?? 'vector') || design.photoDataUrl || exportState !== 'idle') return;
+        if (style === (design.mapStyle ?? 'vector') || exportState !== 'idle') return;
         design.mapStyle = style;
+        design.mapOpacity = style === 'satellite' ? (design.satelliteOpacity ?? 85) : 100;
+        activePreset = null;
         invalidateBackground();
     }
 
-    function changeSatelliteOpacity(value: number) {
-        const opacity = Math.min(100, Math.max(0, Math.round(Number.isFinite(value) ? value : 85)));
-        if (opacity === (design.satelliteOpacity ?? 85)) return;
-        design.satelliteOpacity = opacity;
+    function changeMapOpacity(value: number) {
+        if (exportState !== 'idle') return;
+        const fallback = design.mapStyle === 'satellite' ? 85 : 100;
+        const opacity = Math.min(100, Math.max(0, Math.round(Number.isFinite(value) ? value : fallback)));
+        if (opacity === (design.mapOpacity ?? fallback)) return;
+        design.mapOpacity = opacity;
+        if (design.mapStyle === 'satellite') design.satelliteOpacity = opacity;
+        activePreset = null;
         invalidateBackground();
     }
 
     function changeMapContrast(value: number) {
-        if (design.photoDataUrl || exportState !== 'idle') return;
+        if (exportState !== 'idle') return;
         const contrast = Math.min(100, Math.max(0, Math.round(Number.isFinite(value) ? value : 50)));
         if (contrast === (design.mapContrast ?? 50)) return;
         design.mapContrast = contrast;
+        invalidateBackground();
+    }
+
+    function changeMapLandmarks(enabled: boolean) {
+        if (exportState !== 'idle' || enabled === showMapLandmarks) return;
+        showMapLandmarks = enabled;
+        invalidateBackground();
+    }
+
+    function toggleMapLandmarkCategory(category: FrameMapLandmarkCategory) {
+        if (exportState !== 'idle') return;
+        mapLandmarkCategories = mapLandmarkCategories.includes(category)
+            ? mapLandmarkCategories.filter((item) => item !== category)
+            : [...mapLandmarkCategories, category];
+        invalidateBackground();
+    }
+
+    function changeMapLandmarkColor(color: string | undefined) {
+        if (exportState !== 'idle' || color === mapLandmarkColor) return;
+        mapLandmarkColor = color;
         invalidateBackground();
     }
 
@@ -417,7 +938,19 @@
         linkImporting = false;
         linkImported = false;
         linkError = '';
+        const activeKinds = activeBuiltinWaypointKinds();
         track = createSampleTrack();
+        design.difficultyLevel = null;
+        const sampleLayout = hudActive
+            ? (() => {
+                const dims = getFramePosterDimensions(posterRatio);
+                return getOverlayRouteLayout(track, dims.width, dims.height, resolvedOverlay.routeBox);
+            })()
+            : getPosterLayout(track, posterRatio, design.composition ?? 'classic', design.showStats, resolvedAppearance.editorialLayout);
+        waypoints = createInitialTrackWaypoints(track, sampleLayout, language, activeKinds);
+        waypointPickMode = false;
+        trackWaypointPickerOpen = false;
+        trackWaypointSearch = '';
         journeyLocations = {};
         design.title = $_('route-frame-sample-title');
         automaticSubtitle = sampleJourneySubtitle();
@@ -495,7 +1028,20 @@
             const measured = await resolveFrameElevation(recorded, { signal: controller.signal });
             const next = simplifyFrameDisplayTrack(prepareFrameTrack(measured));
             if (generation !== importGeneration) return;
+            const activeKinds = activeBuiltinWaypointKinds();
             track = next;
+            design.difficultyLevel = null;
+            const nextLayout = hudActive
+                ? (() => {
+                    const dims = getFramePosterDimensions(posterRatio);
+                    return getOverlayRouteLayout(next, dims.width, dims.height, resolvedOverlay.routeBox);
+                })()
+                : getPosterLayout(next, posterRatio, design.composition ?? 'classic', design.showStats, resolvedAppearance.editorialLayout);
+            waypoints = createInitialTrackWaypoints(next, nextLayout, language, activeKinds);
+            waypointPickMode = false;
+            trackWaypointPickerOpen = false;
+            trackWaypointSearch = '';
+            if (waypoints.length > 0) showWaypoints = true;
             if (titleEditRevision === initialTitleRevision) design.title = next.name;
             journeyLocations = {};
             automaticSubtitle = buildJourneySubtitle();
@@ -558,6 +1104,9 @@
             context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
             if (generation === photoGeneration) {
                 design.photoDataUrl = canvas.toDataURL(file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.92);
+                if (design.showMap && (design.photoOpacity ?? 50) >= 95) {
+                    design.photoOpacity = 50;
+                }
                 invalidateBackground();
             }
         } catch {
@@ -601,6 +1150,21 @@
             }
         } catch {
             exportNotice = 'error';
+        } finally {
+            exportState = 'idle';
+        }
+    }
+
+    async function exportPsd() {
+        if (outputMode !== 'poster' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || !terrainOverlayReady || importing || photoImporting) return;
+        exportState = 'psd';
+        exportNotice = null;
+        try {
+            await document.fonts.ready;
+            await downloadFramePosterPsd(track, { ...flatDesign }, language, posterLongEdge);
+            exportNotice = 'psd-success';
+        } catch {
+            exportNotice = 'psd-error';
         } finally {
             exportState = 'idle';
         }
@@ -676,10 +1240,20 @@
         const sampleTitle = $_('route-frame-sample-title');
         const subtitleIsAutomatic = !subtitleEdited;
         cancelJourneyLocation();
+        const previousLanguage = language;
         const next = language === 'zh' ? 'en' : 'zh';
         await locale.set(next);
         document.cookie = localePreferenceCookie(next, location.protocol === 'https:');
         if (track.isSample && design.title === sampleTitle) design.title = $_('route-frame-sample-title');
+        waypoints = waypoints.map((item) => {
+            if (item.kind === 'peak' || item.kind === 'low') {
+                const previousAuto = getBuiltinWaypointDefaultName(item.kind, previousLanguage);
+                if (item.name === previousAuto) {
+                    return { ...item, name: getBuiltinWaypointDefaultName(item.kind, next) };
+                }
+            }
+            return item;
+        });
         updateAutomaticSubtitle();
         if (subtitleIsAutomatic && !track.isSample) void resolveJourneyLocation();
     }
@@ -697,33 +1271,14 @@
 
 {#snippet icon(name: string, size = 18)}
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        {#if name === 'mountain'}<path d="m2 19 7-13 5 8 3-5 5 10H2Z"/><path d="m6.8 10.1 2.1 1.6 2.1-1.5"/>
-        {:else if name === 'upload'}<path d="M12 16V3m-4 4 4-4 4 4M4 15v5h16v-5"/>
-        {:else if name === 'download'}<path d="M12 3v13m-4-4 4 4 4-4M4 16v5h16v-5"/>
-        {:else if name === 'image'}<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>
-        {:else if name === 'arrow'}<path d="m14 6-6 6 6 6"/>
-        {:else if name === 'reset'}<path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7"/>
-        {:else if name === 'globe'}<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"/>
-        {:else if name === 'box'}<path d="m12 3 9 5v9l-9 5-9-5V8l9-5Zm0 0v10m9-5-9 5-9-5m9 5v9"/>
-        {:else if name === 'check'}<path d="m5 12 4 4L19 6"/>
-        {:else if name === 'close'}<path d="m6 6 12 12M18 6 6 18"/>
-        {/if}
+        {@html getFrameUiIconMarkup(name)}
     </svg>
 {/snippet}
 
 {#snippet themeArtwork(theme: FrameTheme)}
     {@const look = getFrameTheme(theme)}
     <span class="theme-preview" style:background={look.palette.paper}>
-        <svg viewBox="0 0 120 72" fill="none" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-            <rect width="120" height="72" fill={look.map.background}/>
-            <path d="M0 0h42l-5 16-13 7 7 17L0 48Z" fill={look.map.land.green}/>
-            <path d="m100 0-12 17 10 14-8 16 13 25h17V0Z" fill={look.map.water}/>
-            <g fill={look.map.building}><path d="M43 11h12v7H43zM61 10h17v9H61zM42 27h9v12h-9zM57 28h17v9H57zM20 48h12v10H20zM39 48h14v12H39zM62 47h17v8H62zM61 60h21v7H61z"/></g>
-            <path d="M13 0v72M36 0v72M58 0v72M82 0v72M0 22h94M0 43h94M0 62h103" stroke={look.map.road.minor[0]} stroke-width="1"/>
-            <path d="M0 9h90M48 0v72M0 53h97" stroke={look.map.road.tertiary[0]} stroke-width="1.6"/>
-            <path d="m0 70 23-35 32-10L82 0" stroke={look.map.road.major[0]} stroke-width="2"/>
-            <path d="m30 47 7-16 14-5 10-13 13 9 5 17-14 10-13-5-8 13-14-10Z" stroke={look.palette.route} stroke-width="2.6" stroke-linejoin="round"/>
-        </svg>
+        {@html getFrameThemeArtwork(theme)}
         {#if design.theme === theme}<span class="theme-check" aria-hidden="true">{@render icon('check', 11)}</span>{/if}
     </span>
     <span class="theme-colors" aria-hidden="true">{#each look.swatchColors ?? [look.map.background, look.palette.ink, look.map.water, look.palette.route] as color}<span style:background={color}></span>{/each}</span>
@@ -739,7 +1294,7 @@
 
 {#snippet previewStatus()}
     <div class="output-status">
-        <p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{design.photoDataUrl ? $_('route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap && !design.photoDataUrl}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p>
+        <p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{!design.showMap && design.photoDataUrl ? $_('route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p>
         {#if outputMode === 'frame' && webglUnavailable}<p class="fallback-note" role="status">{$_('route-frame-webgl-fallback')}</p>{/if}
     </div>
 {/snippet}
@@ -749,7 +1304,7 @@
                 <div class="editor-content">
                     <Accordion.Root type="multiple" bind:value={openSections} class="editor-sections">
                         {#if !isMobile.current || mobileToolSections[mobileTool].includes('source')}
-<Accordion.Item value="source" class="editor-section source-section">
+                        <Accordion.Item value="source" class="editor-section source-section">
                             <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">01</span>{$_('route-frame-source')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
                                 <Tabs.Root bind:value={sourceMethod} class="source-tabs">
@@ -767,20 +1322,20 @@
                                         {#if uploadError}<p class="error-note" role="alert" data-testid="upload-error">{$_(`route-frame-${uploadError}`)}</p>{/if}
                                     </Tabs.Content>
                                     <Tabs.Content value="link" class="source-tab-content">
-                                <form class="track-link-form" onsubmit={importTrackLink} aria-busy={linkImporting}>
-                                    <Label for="track-link"><Link size={14} aria-hidden="true" />{$_('route-frame-link-label')}</Label>
-                                    <Input id="track-link" data-testid="track-link" type="text" bind:value={trackLink} placeholder={$_('route-frame-link-placeholder')} autocomplete="off" spellcheck={false} maxlength={8192} disabled={importing || exportState !== 'idle'} aria-invalid={!!linkError} aria-describedby={linkError ? 'track-link-help track-link-error' : 'track-link-help'} oninput={() => { linkError = ''; linkImported = false; }} />
-                                    <p class="microcopy" id="track-link-help">{$_('route-frame-link-help')}</p>
-                                    <div class="track-link-actions">
-                                        <Button type="submit" class="track-link-submit" data-testid="import-track-link" disabled={importing || !trackLink.trim() || exportState !== 'idle'}>
-                                            {#if linkImporting}<LoaderCircle size={16} class="loading-spinner" aria-hidden="true" />{/if}
-                                            {$_(linkFetching ? 'route-frame-link-fetching' : linkImporting ? elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing' : 'route-frame-link-import')}
-                                        </Button>
-                                        {#if linkImporting}<Button type="button" variant="outline" data-testid="cancel-track-link" onclick={cancelTrackImport}>{$_('route-frame-link-cancel')}</Button>{/if}
-                                    </div>
-                                    {#if linkError}<p class="error-note" id="track-link-error" role="alert" data-testid="track-link-error">{$_(linkError)}</p>{/if}
-                                    <p class="track-link-status" role="status" data-testid="track-link-status">{linkFetching ? $_('route-frame-link-wait') : linkImported ? $_('route-frame-link-success') : ''}</p>
-                                </form>
+                                        <form class="track-link-form" onsubmit={importTrackLink} aria-busy={linkImporting}>
+                                            <Label for="track-link"><Link size={14} aria-hidden="true" />{$_('route-frame-link-label')}</Label>
+                                            <Input id="track-link" data-testid="track-link" type="text" bind:value={trackLink} placeholder={$_('route-frame-link-placeholder')} autocomplete="off" spellcheck={false} maxlength={8192} disabled={importing || exportState !== 'idle'} aria-invalid={!!linkError} aria-describedby={linkError ? 'track-link-help track-link-error' : 'track-link-help'} oninput={() => { linkError = ''; linkImported = false; }} />
+                                            <p class="microcopy" id="track-link-help">{$_('route-frame-link-help')}</p>
+                                            <div class="track-link-actions">
+                                                <Button type="submit" class="track-link-submit" data-testid="import-track-link" disabled={importing || !trackLink.trim() || exportState !== 'idle'}>
+                                                    {#if linkImporting}<LoaderCircle size={16} class="loading-spinner" aria-hidden="true" />{/if}
+                                                    {$_(linkFetching ? 'route-frame-link-fetching' : linkImporting ? elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing' : 'route-frame-link-import')}
+                                                </Button>
+                                                {#if linkImporting}<Button type="button" variant="outline" data-testid="cancel-track-link" onclick={cancelTrackImport}>{$_('route-frame-link-cancel')}</Button>{/if}
+                                            </div>
+                                            {#if linkError}<p class="error-note" id="track-link-error" role="alert" data-testid="track-link-error">{$_(linkError)}</p>{/if}
+                                            <p class="track-link-status" role="status" data-testid="track-link-status">{linkFetching ? $_('route-frame-link-wait') : linkImported ? $_('route-frame-link-success') : ''}</p>
+                                        </form>
                                     </Tabs.Content>
                                 </Tabs.Root>
                                 <div class="track-summary" data-testid="track-summary">
@@ -788,156 +1343,49 @@
                                     <div class="track-meta"><span class="point-count">{$_('route-frame-points', { values: { count: (track.rawPointCount ?? track.pointCount).toLocaleString(language) } })}</span><Button variant="link" size="sm" class="sample-button" data-testid="sample-track" onclick={useSample}>{$_('route-frame-sample')}</Button></div>
                                     <dl><div><dt>{$_('route-frame-distance')}</dt><dd>{track.distanceKm.toFixed(2)} <span>km</span></dd></div><div><dt>{$_('route-frame-ascent')}</dt><dd>{track.ascentM === null ? '—' : Math.round(track.ascentM).toLocaleString(language)} <span>m</span></dd></div><div><dt>{$_('route-frame-duration')}</dt><dd class:unknown={displayDuration === null}>{duration(displayDuration)}</dd></div></dl>
                                 </div>
-                                <Separator class="control-separator" />
-                                <div class="copy-fields">
-                                    <Label for="frame-title">{$_('route-frame-title')}</Label><Input id="frame-title" data-testid="frame-title" maxlength={80} bind:value={design.title} oninput={() => titleEditRevision++} />
-                                    <Label for="frame-subtitle">{$_('route-frame-subtitle')}</Label><Input id="frame-subtitle" data-testid="frame-subtitle" maxlength={120} bind:value={design.subtitle} oninput={() => { subtitleEdited = true; subtitleEditRevision++; }} />
-                                </div>
-                                <div class="toggle-row"><Label for="stats-toggle">{$_('route-frame-stats')}</Label><Switch id="stats-toggle" bind:checked={design.showStats} /></div>
                             </Accordion.Content>
                         </Accordion.Item>
-{/if}
+                        {/if}
 
-                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('style')}
-<Accordion.Item value="style" class="editor-section">
-                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">02</span>{$_('route-frame-style')}</span></Accordion.Trigger>
+                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('presets')}
+                        <Accordion.Item value="presets" class="editor-section">
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">02</span>{$_('route-frame-section-presets')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
-                                <p class="current-theme" data-testid="current-theme" role="status"><span>{$_('route-frame-theme-current')}</span><Badge variant="secondary">{$_(`route-frame-theme-${design.theme}`)}</Badge></p>
-                                <Dialog.Root bind:open={() => themePickerOpen, (open) => { if (!open || exportState === 'idle') themePickerOpen = open; }}>
-                                    <div class="theme-options" role="group" aria-label={$_('route-frame-style')}>
-                                        {#each CLASSIC_FRAME_THEMES as theme}
-                                            <Button variant="outline" class={`theme-option ${design.theme === theme ? 'chosen' : ''}`} data-testid={`theme-${theme}`} aria-pressed={design.theme === theme} onclick={() => selectTheme(theme)} disabled={exportState !== 'idle'}>
-                                                {@render themeArtwork(theme)}
-                                                <span class="theme-name">{$_(`route-frame-theme-${theme}`)}</span>
+                                {#if outputMode === 'poster'}
+                                    <div class="section-meta-row">
+                                        <Label>{$_('route-frame-studio-presets')}</Label>
+                                        <Badge variant="secondary" data-testid="active-preset-badge">{activePreset ? $_(`route-frame-preset-${activePreset}`) : $_('route-frame-preset-custom')}</Badge>
+                                    </div>
+                                    <div class="studio-presets" role="group" aria-label={$_('route-frame-studio-presets')}>
+                                        {#each STUDIO_PRESET_IDS as presetId}
+                                            {@const preset = STUDIO_PRESETS[presetId]}
+                                            <Button
+                                                variant={activePreset === presetId ? 'secondary' : 'outline'}
+                                                class={`studio-preset-pill ${activePreset === presetId ? 'chosen' : ''}`}
+                                                data-testid={`studio-preset-${presetId}`}
+                                                aria-pressed={activePreset === presetId}
+                                                onclick={() => applyStudioPreset(presetId)}
+                                                disabled={exportState !== 'idle'}
+                                            >
+                                                <span
+                                                    class="studio-preset-dot"
+                                                    style:background={preset.routeColorMode === 'elevation' ? getOverlayElevationGradientCss(preset.elevationPalette) : preset.routeColorMode === 'custom' ? preset.routeColor : getFrameTheme(preset.theme).palette.route}
+                                                    aria-hidden="true"
+                                                ></span>
+                                                <span>{$_(`route-frame-preset-${presetId}`)}</span>
                                             </Button>
                                         {/each}
-                                        <Dialog.Trigger disabled={exportState !== 'idle'}>
-                                            {#snippet child({ props })}
-                                                <Button {...props} variant="outline" class={`theme-option theme-other ${referenceThemeSelected ? 'chosen' : ''}`} data-testid="theme-other" aria-pressed={referenceThemeSelected}>
-                                                    {#if referenceThemeSelected}
-                                                        {@render themeArtwork(design.theme)}
-                                                    {:else}
-                                                        <span class="theme-preview theme-other-preview" aria-hidden="true"><SwatchBook size={24} /></span>
-                                                        <span class="theme-colors" aria-hidden="true">{#each REFERENCE_FRAME_THEMES.slice(0, 4) as theme}<span style:background={getFrameTheme(theme).palette.paper}></span>{/each}</span>
-                                                    {/if}
-                                                    <span class="theme-name">{$_('route-frame-theme-other')}</span>
-                                                </Button>
-                                            {/snippet}
-                                        </Dialog.Trigger>
                                     </div>
-                                    <Dialog.Content class="theme-picker" data-testid="theme-picker" aria-describedby={undefined}>
-                                        <div class="theme-picker-header">
-                                            <Dialog.Title>{$_('route-frame-theme-collection-map')}</Dialog.Title>
-                                            <Dialog.Close>
-                                                {#snippet child({ props })}
-                                                    <Button {...props} variant="ghost" size="icon" class="theme-picker-close" data-testid="theme-picker-close" aria-label={$_('route-frame-theme-picker-close')}><X size={20} aria-hidden="true" /></Button>
-                                                {/snippet}
-                                            </Dialog.Close>
-                                        </div>
-                                        <div class="theme-picker-body">
-                                            <div class="theme-options theme-picker-options" role="group" aria-label={$_('route-frame-theme-collection-map')}>
-                                                {#each REFERENCE_FRAME_THEMES as theme}
-                                                    <Button variant="outline" class={`theme-option ${design.theme === theme ? 'chosen' : ''}`} data-testid={`theme-${theme}`} aria-pressed={design.theme === theme} onclick={() => selectTheme(theme)} disabled={exportState !== 'idle'}>
-                                                        {@render themeArtwork(theme)}
-                                                        <span class="theme-name">{$_(`route-frame-theme-${theme}`)}</span>
-                                                    </Button>
-                                                {/each}
-                                            </div>
-                                        </div>
-                                    </Dialog.Content>
-                                </Dialog.Root>
+                                {:else}
+                                    <p class="microcopy overlay-frame-note">{$_('route-frame-overlay-poster-only')}</p>
+                                {/if}
                             </Accordion.Content>
                         </Accordion.Item>
-{/if}
-
-                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('layers')}
-<Accordion.Item value="layers" class="editor-section">
-                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">03</span>{$_('route-frame-layers')}</span></Accordion.Trigger>
-                            <Accordion.Content class="section-content">
-                                <div class="toggle-row"><Label for="map-toggle">{$_('route-frame-map')}</Label><Switch id="map-toggle" data-testid="map-toggle" checked={design.showMap} onCheckedChange={changeMap} disabled={!!design.photoDataUrl || exportState !== 'idle'} /></div>
-                                {#if design.showMap}
-                                    {#if satelliteEnabled}
-                                    <div class="map-style-options" role="group" aria-label={$_('route-frame-map-style')}>
-                                        {#each mapStyles as style}<Button variant={(design.mapStyle ?? 'vector') === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`map-style-${style}`} aria-pressed={(design.mapStyle ?? 'vector') === style} onclick={() => changeMapStyle(style)} disabled={!!design.photoDataUrl || exportState !== 'idle'}>{$_(`route-frame-map-style-${style}`)}</Button>{/each}
-                                    </div>
-                                    {/if}
-                                    {#if satelliteEnabled && design.mapStyle === 'satellite'}
-                                        <div class="satellite-controls sub-controls">
-                                            <div class="range-label"><Label for="satellite-opacity">{$_('route-frame-satellite-opacity')}</Label><output for="satellite-opacity">{design.satelliteOpacity ?? 85}%</output></div>
-                                            <Slider type="single" min={0} max={100} step={5} value={design.satelliteOpacity ?? 85} onValueChange={changeSatelliteOpacity} disabled={!!design.photoDataUrl || exportState !== 'idle'} thumbProps={{ 'id': "satellite-opacity", 'data-testid': "satellite-opacity", 'aria-label': $_('route-frame-satellite-opacity'), 'aria-valuetext': $_('route-frame-satellite-opacity-value', { values: { value: design.satelliteOpacity ?? 85 } }) }} />
-                                            <div class="range-captions"><span>{$_('route-frame-satellite-subtle')}</span><span>{$_('route-frame-satellite-natural')}</span></div>
-                                            <p class="microcopy">{$_(design.photoDataUrl ? 'route-frame-satellite-photo-note' : 'route-frame-satellite-note')}</p>
-                                            {#if mapStatus === 'ready' && satelliteDetails && !design.photoDataUrl}
-                                                <p class="microcopy" data-testid="satellite-source" role="status">{$_(`route-frame-satellite-source-${satelliteDetails.provider}`)}</p>
-                                            {/if}
-                                        </div>
-                                    {:else}
-                                        <div class="map-contrast-controls sub-controls">
-                                            <div class="range-label"><Label for="map-contrast">{$_('route-frame-map-contrast')}</Label><output for="map-contrast">{design.mapContrast ?? 50}%</output></div>
-                                            <Slider type="single" min={0} max={100} step={5} value={design.mapContrast ?? 50} onValueChange={changeMapContrast} disabled={!!design.photoDataUrl || exportState !== 'idle'} thumbProps={{ 'id': "map-contrast", 'data-testid': "map-contrast", 'aria-label': $_('route-frame-map-contrast'), 'aria-valuetext': $_('route-frame-map-contrast-value', { values: { value: design.mapContrast ?? 50 } }) }} />
-                                            <div class="range-captions"><span>{$_('route-frame-map-soft')}</span><span>{$_('route-frame-map-vivid')}</span></div>
-                                        </div>
-                                    {/if}
-                                {/if}
-                                <Separator class="control-separator" />
-                                <div class="toggle-row"><Label for="terrain-overlay-toggle">{$_('route-frame-terrain-overlay')}</Label><Switch id="terrain-overlay-toggle" data-testid="terrain-overlay-toggle" checked={design.showTerrainOverlay ?? false} onCheckedChange={changeTerrainOverlay} disabled={exportState !== 'idle'} /></div>
-                                {#if design.showTerrainOverlay}
-                                    <div class="terrain-overlay-controls sub-controls">
-                                        <div class="map-style-options" role="group" aria-label={$_('route-frame-terrain-style')}>
-                                            {#each terrainStyles as style}
-                                                <Button variant={(design.terrainStyle ?? 'hillshade') === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`terrain-style-${style}`} aria-pressed={(design.terrainStyle ?? 'hillshade') === style} onclick={() => changeTerrainStyle(style)} disabled={exportState !== 'idle'}>{$_(`route-frame-terrain-style-${style}`)}</Button>
-                                            {/each}
-                                        </div>
-                                        {#if design.terrainStyle === 'layered'}
-                                            <div class="range-label"><Label for="terrain-layer-density">{$_('route-frame-terrain-layer-density')}</Label><output for="terrain-layer-density">{design.contourDensity ?? 3} / 5</output></div>
-                                            <Slider type="single" min={1} max={5} step={1} value={design.contourDensity ?? 3} onValueChange={changeContourDensity} disabled={exportState !== 'idle'} thumbProps={{ 'id': 'terrain-layer-density', 'data-testid': 'terrain-layer-density', 'aria-label': $_('route-frame-terrain-layer-density'), 'aria-valuetext': $_('route-frame-terrain-layer-density-value', { values: { value: design.contourDensity ?? 3 } }) }} />
-                                            <div class="range-captions"><span>{$_('route-frame-contour-sparse')}</span><span>{$_('route-frame-contour-dense')}</span></div>
-                                        {/if}
-                                        <div class="range-label"><Label for="terrain-shading">{$_('route-frame-terrain-shading')}</Label><output for="terrain-shading">{#if (design.terrainShading ?? 3) === 0}{$_('route-frame-terrain-shading-off')}{:else}{design.terrainShading ?? 3} / 5{/if}</output></div>
-                                        <Slider type="single" min={0} max={5} step={1} value={design.terrainShading ?? 3} onValueChange={changeTerrainShading} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain-shading", 'data-testid': "terrain-shading", 'aria-label': $_('route-frame-terrain-shading'), 'aria-valuetext': (design.terrainShading ?? 3) === 0 ? $_('route-frame-terrain-shading-off-value') : $_('route-frame-terrain-shading-value', { values: { value: design.terrainShading ?? 3 } }) }} />
-                                        <div class="range-captions"><span>{$_('route-frame-terrain-shading-off')}</span><span>{$_('route-frame-terrain-shading-strong')}</span></div>
-                                        <p class="microcopy">{$_(design.terrainStyle === 'layered' ? 'route-frame-terrain-layered-note' : 'route-frame-terrain-overlay-note')}</p>
-                                        <p class="contour-status" class:contour-warning={terrainOverlayStatus === 'unavailable'} data-testid="terrain-overlay-status" data-state={terrainOverlayStatus} data-error={terrainOverlayStatus === 'unavailable' ? terrainOverlayFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-terrain-overlay-${terrainOverlayStatus}`)}{#if terrainOverlayStatus === 'unavailable' && terrainOverlayFailure} · {$_(`route-frame-terrain-error-${terrainOverlayFailure}`)}{/if}</span>{#if terrainOverlayStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain-overlay" onclick={retryPreview}>{$_('route-frame-terrain-overlay-retry')}</Button>{/if}</p>
-                                        {#if outputMode === 'frame' && design.showTerrain3d && !webglUnavailable}<p class="microcopy">{$_('route-frame-terrain3d-lighting')}</p>{/if}
-                                    </div>
-                                {/if}
-                                <Separator class="control-separator" />
-                                <div class="toggle-row"><Label for="contour-toggle">{$_('route-frame-contours')}</Label><Switch id="contour-toggle" data-testid="contour-toggle" checked={design.showContours ?? false} onCheckedChange={changeContours} disabled={exportState !== 'idle'} /></div>
-                                {#if design.showContours}
-                                    <div class="contour-controls sub-controls">
-                                        <div class="range-label"><Label for="contour-density">{$_('route-frame-contour-density')}</Label><output for="contour-density">{design.contourDensity ?? 3} / 5</output></div>
-                                        <Slider type="single" min={1} max={5} step={1} value={design.contourDensity ?? 3} onValueChange={changeContourDensity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "contour-density", 'data-testid': "contour-density", 'aria-label': $_('route-frame-contour-density'), 'aria-valuetext': $_('route-frame-contour-density-value', { values: { value: design.contourDensity ?? 3 } }) }} />
-                                        <div class="range-captions"><span>{$_('route-frame-contour-sparse')}</span><span>{$_('route-frame-contour-dense')}</span></div>
-                                        <p class="contour-status" class:contour-warning={contourStatus === 'unavailable'} data-testid="contour-status" data-state={contourStatus} data-error={contourStatus === 'unavailable' ? contourFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-contours-${contourStatus}`)}{#if contourStatus === 'unavailable' && contourFailure} · {$_(`route-frame-terrain-error-${contourFailure}`)}{/if}{#if contourStatus === 'ready' && contourIntervalM !== undefined} · {$_('route-frame-contour-interval', { values: { interval: contourIntervalM } })}{/if}</span>{#if contourStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-contours" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
-                                    </div>
-                                {/if}
-                                <Separator class="control-separator" />
-                                <div class="photo-controls">
-                                    <Input bind:ref={photoFileInput} type="file" class="hidden" accept="image/jpeg,image/png,image/webp" data-testid="photo-file" aria-label={$_('route-frame-photo-add')} onchange={pickPhoto} disabled={photoImporting || exportState !== 'idle'} />
-                                    <Button variant="outline" class="photo-button" onclick={() => photoFileInput?.click()} disabled={photoImporting || exportState !== 'idle'} aria-busy={photoImporting}>{#if photoImporting}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('image', 17)}{/if}{photoImporting ? $_('route-frame-photo-loading') : design.photoDataUrl ? $_('route-frame-photo-replace') : $_('route-frame-photo-add')}</Button>
-                                    {#if design.photoDataUrl}<Button variant="outline" size="icon" data-testid="remove-photo" onclick={removePhoto} aria-label={$_('route-frame-photo-remove')} disabled={exportState !== 'idle'}>{@render icon('close', 16)}</Button>{/if}
-                                </div>
-                                {#if design.photoDataUrl}
-                                    <div class="photo-adjustments sub-controls">
-                                        <div class="range-label"><Label for="photo-saturation">{$_('route-frame-photo-saturation')}</Label><output for="photo-saturation">{design.photoSaturation ?? 50}%</output></div>
-                                        <Slider type="single" min={0} max={120} step={5} value={design.photoSaturation ?? 50} onValueChange={changePhotoSaturation} disabled={exportState !== 'idle'} thumbProps={{ 'id': "photo-saturation", 'data-testid': "photo-saturation", 'aria-label': $_('route-frame-photo-saturation'), 'aria-valuetext': $_('route-frame-photo-saturation-value', { values: { value: design.photoSaturation ?? 50 } }) }} />
-                                        <div class="range-label"><Label for="photo-opacity">{$_('route-frame-photo-opacity')}</Label><output for="photo-opacity">{design.photoOpacity ?? 50}%</output></div>
-                                        <Slider type="single" min={0} max={100} step={5} value={design.photoOpacity ?? 50} onValueChange={changePhotoOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "photo-opacity", 'data-testid': "photo-opacity", 'aria-label': $_('route-frame-photo-opacity'), 'aria-valuetext': $_('route-frame-photo-opacity-value', { values: { value: design.photoOpacity ?? 50 } }) }} />
-                                    </div>
-                                {/if}
-                                <p class="microcopy">{$_('route-frame-photo-note')}</p>{#if photoError}<p class="error-note" role="alert">{$_('route-frame-error-photo')}</p>{/if}
-                                <Separator class="control-separator" />
-                                <div class="mask-controls sub-controls">
-                                    <div class="range-label"><Label for="mask-opacity">{$_('route-frame-mask-opacity')}</Label><output for="mask-opacity">{design.maskOpacity ?? 100}%</output></div>
-                                    <Slider type="single" min={0} max={100} step={5} value={design.maskOpacity ?? 100} onValueChange={changeMaskOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "mask-opacity", 'data-testid': "mask-opacity", 'aria-label': $_('route-frame-mask-opacity'), 'aria-valuetext': $_('route-frame-mask-opacity-value', { values: { value: design.maskOpacity ?? 100 } }) }} />
-                                </div>
-                            </Accordion.Content>
-                        </Accordion.Item>
-{/if}
+                        {/if}
 
                         {#if !isMobile.current || mobileToolSections[mobileTool].includes('canvas')}
-<Accordion.Item value="canvas" class="editor-section">
-                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">04</span>{$_('route-frame-canvas-settings')}</span></Accordion.Trigger>
+                        <Accordion.Item value="canvas" class="editor-section">
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">03</span>{$_('route-frame-section-canvas')}</span></Accordion.Trigger>
                             <Accordion.Content class="section-content">
                                 {#if outputMode === 'poster'}
                                     <div class="field-group">
@@ -966,29 +1414,9 @@
                                             <Select.Content><Select.Item value="A4" label={$_('route-frame-size-a4')}>{$_('route-frame-size-a4')}</Select.Item><Select.Item value="A3" label={$_('route-frame-size-a3')}>{$_('route-frame-size-a3')}</Select.Item></Select.Content>
                                         </Select.Root>
                                     </div>
-                                {/if}
-                                <div class="range-label"><Label for="route-width">{$_('route-frame-width')}</Label><output for="route-width">{design.routeWidth.toFixed(1)} mm</output></div>
-                                <Slider type="single" min={0.8} max={3} step={0.1} value={design.routeWidth} onValueChange={(value) => design.routeWidth = value} thumbProps={{ 'id': "route-width", 'aria-label': $_('route-frame-width') }} />
-                                {#if outputMode === 'frame'}
                                     <Separator class="control-separator" />
                                     <Label>{$_('route-frame-frame')}</Label>
                                     <div class="finish-options" role="group" aria-label={$_('route-frame-frame')}>{#each finishes as finish}<Button variant={design.finish === finish ? 'secondary' : 'outline'} class="finish-button" aria-pressed={design.finish === finish} onclick={() => design.finish = finish}><span class={`finish-swatch ${finish}`}></span>{$_(`route-frame-finish-${finish}`)}</Button>{/each}</div>
-                                    <div class="range-label"><Label for="relief">{$_('route-frame-relief')}</Label><output for="relief">{design.relief.toFixed(1)}×</output></div>
-                                    <Slider type="single" min={0.5} max={2} step={0.1} value={design.relief} onValueChange={(value) => design.relief = value} thumbProps={{ 'id': "relief", 'aria-label': $_('route-frame-relief') }} />
-                                    <div class="range-captions"><span>{$_('route-frame-subtle')}</span><span>{$_('route-frame-bold')}</span></div>
-                                    {#if !webglUnavailable}
-                                        <Separator class="control-separator" />
-                                        <div class="toggle-row"><Label for="terrain3d-toggle">{$_('route-frame-terrain3d')}</Label><Switch id="terrain3d-toggle" data-testid="terrain3d-toggle" checked={design.showTerrain3d ?? false} onCheckedChange={changeTerrain3d} disabled={exportState !== 'idle'} /></div>
-                                        {#if design.showTerrain3d}
-                                            <div class="contour-controls sub-controls">
-                                                <div class="range-label"><Label for="terrain3d-strength">{$_('route-frame-terrain3d-strength')}</Label><output for="terrain3d-strength">{design.terrain3dStrength ?? 3} / 5</output></div>
-                                                <Slider type="single" min={1} max={5} step={1} value={design.terrain3dStrength ?? 3} onValueChange={changeTerrain3dStrength} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain3d-strength", 'data-testid': "terrain3d-strength", 'aria-label': $_('route-frame-terrain3d-strength'), 'aria-valuetext': $_('route-frame-terrain3d-strength-value', { values: { value: design.terrain3dStrength ?? 3 } }) }} />
-                                                <div class="range-captions"><span>{$_('route-frame-subtle')}</span><span>{$_('route-frame-bold')}</span></div>
-                                                <p class="microcopy">{$_('route-frame-terrain3d-note')}</p>
-                                                <p class="contour-status" class:contour-warning={terrainStatus === 'unavailable'} data-testid="terrain3d-status" data-state={terrainStatus} data-error={terrainStatus === 'unavailable' ? terrainFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-terrain3d-${terrainStatus}`)}{#if terrainStatus === 'unavailable' && terrainFailure} · {$_(`route-frame-terrain-error-${terrainFailure}`)}{/if}</span>{#if terrainStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain3d" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
-                                            </div>
-                                        {/if}
-                                    {/if}
                                 {/if}
                                 <Separator class="control-separator" />
                                 <div class="canvas-view-controls">
@@ -1002,7 +1430,569 @@
                                 </div>
                             </Accordion.Content>
                         </Accordion.Item>
-{/if}
+                        {/if}
+
+                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('backdrop')}
+                        <Accordion.Item value="backdrop" class="editor-section">
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">04</span>{$_('route-frame-section-backdrop')}</span></Accordion.Trigger>
+                            <Accordion.Content class="section-content">
+                                <div class="toggle-row"><Label for="map-toggle">{$_('route-frame-map')}</Label><Switch id="map-toggle" data-testid="map-toggle" checked={design.showMap} onCheckedChange={changeMap} disabled={exportState !== 'idle'} /></div>
+                                {#if design.showMap && satelliteEnabled}
+                                    <div class="map-style-options" role="group" aria-label={$_('route-frame-map-style')}>
+                                        {#each mapStyles as style}
+                                            <Button variant={(design.mapStyle ?? 'vector') === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`map-style-${style}`} aria-pressed={(design.mapStyle ?? 'vector') === style} onclick={() => changeMapStyle(style)} disabled={exportState !== 'idle'}>{$_(`route-frame-map-style-${style}`)}</Button>
+                                        {/each}
+                                    </div>
+                                {/if}
+                                {#if design.showMap && design.mapStyle === 'satellite'}
+                                    <div class="satellite-controls sub-controls">
+                                        <div class="range-label"><Label for="satellite-opacity">{$_('route-frame-map-opacity')}</Label><output for="satellite-opacity">{design.mapOpacity ?? design.satelliteOpacity ?? 85}%</output></div>
+                                        <Slider type="single" min={0} max={100} step={5} value={design.mapOpacity ?? design.satelliteOpacity ?? 85} onValueChange={changeMapOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "satellite-opacity", 'data-testid': "satellite-opacity", 'aria-label': $_('route-frame-map-opacity'), 'aria-valuetext': $_('route-frame-map-opacity-value', { values: { value: design.mapOpacity ?? design.satelliteOpacity ?? 85 } }) }} />
+                                        <div class="range-captions"><span>{$_('route-frame-satellite-subtle')}</span><span>{$_('route-frame-satellite-natural')}</span></div>
+                                        <p class="microcopy">{$_('route-frame-satellite-note')}</p>
+                                        {#if mapStatus === 'ready' && satelliteDetails}
+                                            <p class="microcopy" data-testid="satellite-source" role="status">{$_(`route-frame-satellite-source-${satelliteDetails.provider}`)}</p>
+                                        {/if}
+                                    </div>
+                                {:else}
+                                    {#if design.showMap}
+                                        <div class="map-contrast-controls sub-controls">
+                                            <div class="range-label"><Label for="map-opacity">{$_('route-frame-map-opacity')}</Label><output for="map-opacity">{design.mapOpacity ?? 100}%</output></div>
+                                            <Slider type="single" min={0} max={100} step={5} value={design.mapOpacity ?? 100} onValueChange={changeMapOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "map-opacity", 'data-testid': "map-opacity", 'aria-label': $_('route-frame-map-opacity'), 'aria-valuetext': $_('route-frame-map-opacity-value', { values: { value: design.mapOpacity ?? 100 } }) }} />
+                                            <div class="range-label"><Label for="map-contrast">{$_('route-frame-map-contrast')}</Label><output for="map-contrast">{design.mapContrast ?? 50}%</output></div>
+                                            <Slider type="single" min={0} max={100} step={5} value={design.mapContrast ?? 50} onValueChange={changeMapContrast} disabled={exportState !== 'idle'} thumbProps={{ 'id': "map-contrast", 'data-testid': "map-contrast", 'aria-label': $_('route-frame-map-contrast'), 'aria-valuetext': $_('route-frame-map-contrast-value', { values: { value: design.mapContrast ?? 50 } }) }} />
+                                            <div class="range-captions"><span>{$_('route-frame-map-soft')}</span><span>{$_('route-frame-map-vivid')}</span></div>
+                                        </div>
+                                        {#if outputMode === 'poster'}
+                                            <div class="toggle-row">
+                                                <Label for="map-landmarks-toggle">{$_('route-frame-map-landmarks')}</Label>
+                                                <Switch id="map-landmarks-toggle" class="map-landmarks-switch" data-testid="map-landmarks-toggle" checked={showMapLandmarks} onCheckedChange={changeMapLandmarks} disabled={exportState !== 'idle'} />
+                                            </div>
+                                            {#if showMapLandmarks}
+                                                <div class="map-landmark-categories" role="group" aria-label={$_('route-frame-map-landmark-categories')}>
+                                                    {#each FRAME_MAP_LANDMARK_CATEGORIES as category (category)}
+                                                        {@const selected = mapLandmarkCategories.includes(category)}
+                                                        <Button
+                                                            variant="outline"
+                                                            class="map-landmark-category"
+                                                            data-testid={`map-landmark-category-${category}`}
+                                                            aria-pressed={selected}
+                                                            onclick={() => toggleMapLandmarkCategory(category)}
+                                                            disabled={exportState !== 'idle'}
+                                                        >
+                                                            {#if selected}<Check size={14} aria-hidden="true" />{/if}
+                                                            {$_(`route-frame-map-landmark-category-${category}`)}
+                                                        </Button>
+                                                    {/each}
+                                                </div>
+                                                <div class="map-landmark-color-row">
+                                                    <Label for="map-landmark-color">{$_('route-frame-map-landmark-color')}</Label>
+                                                    <Input
+                                                        id="map-landmark-color"
+                                                        type="color"
+                                                        class="map-landmark-color-input"
+                                                        data-testid="map-landmark-color"
+                                                        value={mapLandmarkColor ?? getFrameMapLandmarkDefaultColor(currentTheme.isDark)}
+                                                        onchange={(event) => changeMapLandmarkColor(event.currentTarget.value)}
+                                                        disabled={exportState !== 'idle'}
+                                                    />
+                                                    <Button
+                                                        variant="outline"
+                                                        size="sm"
+                                                        class="map-landmark-color-reset"
+                                                        data-testid="map-landmark-color-reset"
+                                                        aria-label={$_('route-frame-map-landmark-color-reset-label')}
+                                                        onclick={() => changeMapLandmarkColor(undefined)}
+                                                        disabled={mapLandmarkColor === undefined || exportState !== 'idle'}
+                                                    >{$_('route-frame-map-landmark-color-reset')}</Button>
+                                                </div>
+                                            {/if}
+                                        {/if}
+                                    {/if}
+                                    <p class="current-theme" data-testid="current-theme" role="status"><span>{$_('route-frame-map-palette-section')}</span><Badge variant="secondary">{$_(`route-frame-theme-${design.theme}`)}</Badge></p>
+                                    <Dialog.Root bind:open={() => themePickerOpen, (open) => { if (!open || exportState === 'idle') themePickerOpen = open; }}>
+                                        <div class="theme-options" role="group" aria-label={$_('route-frame-map-palette-section')}>
+                                            {#each CLASSIC_FRAME_THEMES as theme}
+                                                <Button variant="outline" class={`theme-option ${design.theme === theme ? 'chosen' : ''}`} data-testid={`theme-${theme}`} aria-pressed={design.theme === theme} onclick={() => selectTheme(theme)} disabled={exportState !== 'idle'}>
+                                                    {@render themeArtwork(theme)}
+                                                    <span class="theme-name">{$_(`route-frame-theme-${theme}`)}</span>
+                                                </Button>
+                                            {/each}
+                                            <Dialog.Trigger disabled={exportState !== 'idle'}>
+                                                {#snippet child({ props })}
+                                                    <Button {...props} variant="outline" class={`theme-option theme-other ${referenceThemeSelected ? 'chosen' : ''}`} data-testid="theme-other" aria-pressed={referenceThemeSelected}>
+                                                        {#if referenceThemeSelected}
+                                                            {@render themeArtwork(design.theme)}
+                                                        {:else}
+                                                            <span class="theme-preview theme-other-preview" aria-hidden="true"><SwatchBook size={24} /></span>
+                                                            <span class="theme-colors" aria-hidden="true">{#each REFERENCE_FRAME_THEMES.slice(0, 4) as theme}<span style:background={getFrameTheme(theme).palette.paper}></span>{/each}</span>
+                                                        {/if}
+                                                        <span class="theme-name">{$_('route-frame-theme-other')}</span>
+                                                    </Button>
+                                                {/snippet}
+                                            </Dialog.Trigger>
+                                        </div>
+                                        <Dialog.Content class="theme-picker" data-testid="theme-picker" aria-describedby={undefined}>
+                                            <div class="theme-picker-header">
+                                                <Dialog.Title>{$_('route-frame-theme-collection-map')}</Dialog.Title>
+                                                <Dialog.Close>
+                                                    {#snippet child({ props })}
+                                                        <Button {...props} variant="ghost" size="icon" class="theme-picker-close" data-testid="theme-picker-close" aria-label={$_('route-frame-theme-picker-close')}><X size={20} aria-hidden="true" /></Button>
+                                                    {/snippet}
+                                                </Dialog.Close>
+                                            </div>
+                                            <div class="theme-picker-body">
+                                                <div class="theme-options theme-picker-options" role="group" aria-label={$_('route-frame-theme-collection-map')}>
+                                                    {#each REFERENCE_FRAME_THEMES as theme}
+                                                        <Button variant="outline" class={`theme-option ${design.theme === theme ? 'chosen' : ''}`} data-testid={`theme-${theme}`} aria-pressed={design.theme === theme} onclick={() => selectTheme(theme)} disabled={exportState !== 'idle'}>
+                                                            {@render themeArtwork(theme)}
+                                                            <span class="theme-name">{$_(`route-frame-theme-${theme}`)}</span>
+                                                        </Button>
+                                                    {/each}
+                                                </div>
+                                            </div>
+                                        </Dialog.Content>
+                                    </Dialog.Root>
+                                {/if}
+                                <Separator class="control-separator" />
+                                <p class="subsection-heading">{$_('route-frame-backdrop-photo-title')}</p>
+                                <div class="photo-controls">
+                                    <Button variant="outline" class="photo-button" data-testid="photo-upload-button" onclick={() => photoFileInput?.click()} disabled={photoImporting || exportState !== 'idle'} aria-busy={photoImporting}>{#if photoImporting}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('image', 17)}{/if}{photoImporting ? $_('route-frame-photo-loading') : design.photoDataUrl ? $_('route-frame-photo-replace') : $_('route-frame-photo-add')}</Button>
+                                    {#if design.photoDataUrl}<Button variant="outline" size="icon" data-testid="remove-photo" onclick={removePhoto} aria-label={$_('route-frame-photo-remove')} disabled={exportState !== 'idle'}>{@render icon('close', 16)}</Button>{/if}
+                                </div>
+                                {#if design.photoDataUrl}
+                                    <div class="photo-adjustments sub-controls">
+                                        <div class="range-label"><Label for="photo-opacity">{$_('route-frame-photo-opacity')}</Label><output for="photo-opacity">{design.photoOpacity ?? 50}%</output></div>
+                                        <Slider type="single" min={0} max={100} step={5} value={design.photoOpacity ?? 50} onValueChange={changePhotoOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "photo-opacity", 'data-testid': "photo-opacity", 'aria-label': $_('route-frame-photo-opacity'), 'aria-valuetext': $_('route-frame-photo-opacity-value', { values: { value: design.photoOpacity ?? 50 } }) }} />
+                                        <div class="range-label"><Label for="photo-saturation">{$_('route-frame-photo-saturation')}</Label><output for="photo-saturation">{design.photoSaturation ?? 50}%</output></div>
+                                        <Slider type="single" min={0} max={120} step={5} value={design.photoSaturation ?? 50} onValueChange={changePhotoSaturation} disabled={exportState !== 'idle'} thumbProps={{ 'id': "photo-saturation", 'data-testid': "photo-saturation", 'aria-label': $_('route-frame-photo-saturation'), 'aria-valuetext': $_('route-frame-photo-saturation-value', { values: { value: design.photoSaturation ?? 50 } }) }} />
+                                    </div>
+                                {/if}
+                                <p class="microcopy">{$_('route-frame-backdrop-blend-note')}</p>{#if photoError}<p class="error-note" role="alert">{$_('route-frame-error-photo')}</p>{/if}
+                                <Separator class="control-separator" />
+                                <p class="subsection-heading">{$_('route-frame-backdrop-terrain-title')}</p>
+                                <div class="toggle-row"><Label for="terrain-overlay-toggle">{$_('route-frame-terrain-overlay')}</Label><Switch id="terrain-overlay-toggle" data-testid="terrain-overlay-toggle" checked={design.showTerrainOverlay ?? false} onCheckedChange={changeTerrainOverlay} disabled={exportState !== 'idle'} /></div>
+                                {#if design.showTerrainOverlay}
+                                    <div class="terrain-overlay-controls sub-controls">
+                                        <div class="map-style-options" role="group" aria-label={$_('route-frame-terrain-style')}>
+                                            {#each terrainStyles as style}
+                                                <Button variant={(design.terrainStyle ?? 'hillshade') === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`terrain-style-${style}`} aria-pressed={(design.terrainStyle ?? 'hillshade') === style} onclick={() => changeTerrainStyle(style)} disabled={exportState !== 'idle'}>{$_(`route-frame-terrain-style-${style}`)}</Button>
+                                            {/each}
+                                        </div>
+                                        {#if design.terrainStyle === 'layered'}
+                                            <div class="range-label"><Label for="terrain-layer-density">{$_('route-frame-terrain-layer-density')}</Label><output for="terrain-layer-density">{design.contourDensity ?? 3} / 5</output></div>
+                                            <Slider type="single" min={1} max={5} step={1} value={design.contourDensity ?? 3} onValueChange={changeContourDensity} disabled={exportState !== 'idle'} thumbProps={{ 'id': 'terrain-layer-density', 'data-testid': 'terrain-layer-density', 'aria-label': $_('route-frame-terrain-layer-density'), 'aria-valuetext': $_('route-frame-terrain-layer-density-value', { values: { value: design.contourDensity ?? 3 } }) }} />
+                                            <div class="range-captions"><span>{$_('route-frame-contour-sparse')}</span><span>{$_('route-frame-contour-dense')}</span></div>
+                                        {/if}
+                                        <div class="range-label"><Label for="terrain-shading">{$_('route-frame-terrain-shading')}</Label><output for="terrain-shading">{#if (design.terrainShading ?? 3) === 0}{$_('route-frame-terrain-shading-off')}{:else}{design.terrainShading ?? 3} / 5{/if}</output></div>
+                                        <Slider type="single" min={0} max={5} step={1} value={design.terrainShading ?? 3} onValueChange={changeTerrainShading} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain-shading", 'data-testid': "terrain-shading", 'aria-label': $_('route-frame-terrain-shading'), 'aria-valuetext': (design.terrainShading ?? 3) === 0 ? $_('route-frame-terrain-shading-off-value') : $_('route-frame-terrain-shading-value', { values: { value: design.terrainShading ?? 3 } }) }} />
+                                        <div class="range-captions"><span>{$_('route-frame-terrain-shading-off')}</span><span>{$_('route-frame-terrain-shading-strong')}</span></div>
+                                        <p class="microcopy">{$_(design.terrainStyle === 'layered' ? 'route-frame-terrain-layered-note' : 'route-frame-terrain-overlay-note')}</p>
+                                        <p class="contour-status" class:contour-warning={terrainOverlayStatus === 'unavailable'} data-testid="terrain-overlay-status" data-state={terrainOverlayStatus} data-error={terrainOverlayStatus === 'unavailable' ? terrainOverlayFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-terrain-overlay-${terrainOverlayStatus}`)}{#if terrainOverlayStatus === 'unavailable' && terrainOverlayFailure} · {$_(`route-frame-terrain-error-${terrainOverlayFailure}`)}{/if}</span>{#if terrainOverlayStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain-overlay" onclick={retryPreview}>{$_('route-frame-terrain-overlay-retry')}</Button>{/if}</p>
+                                        {#if outputMode === 'frame' && design.showTerrain3d && !webglUnavailable}<p class="microcopy">{$_('route-frame-terrain3d-lighting')}</p>{/if}
+                                    </div>
+                                {/if}
+                                <div class="toggle-row"><Label for="contour-toggle">{$_('route-frame-contours')}</Label><Switch id="contour-toggle" data-testid="contour-toggle" checked={design.showContours ?? false} onCheckedChange={changeContours} disabled={exportState !== 'idle'} /></div>
+                                {#if design.showContours}
+                                    <div class="contour-controls sub-controls">
+                                        <div class="range-label"><Label for="contour-density">{$_('route-frame-contour-density')}</Label><output for="contour-density">{design.contourDensity ?? 3} / 5</output></div>
+                                        <Slider type="single" min={1} max={5} step={1} value={design.contourDensity ?? 3} onValueChange={changeContourDensity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "contour-density", 'data-testid': "contour-density", 'aria-label': $_('route-frame-contour-density'), 'aria-valuetext': $_('route-frame-contour-density-value', { values: { value: design.contourDensity ?? 3 } }) }} />
+                                        <div class="range-captions"><span>{$_('route-frame-contour-sparse')}</span><span>{$_('route-frame-contour-dense')}</span></div>
+                                        <p class="contour-status" class:contour-warning={contourStatus === 'unavailable'} data-testid="contour-status" data-state={contourStatus} data-error={contourStatus === 'unavailable' ? contourFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-contours-${contourStatus}`)}{#if contourStatus === 'unavailable' && contourFailure} · {$_(`route-frame-terrain-error-${contourFailure}`)}{/if}{#if contourStatus === 'ready' && contourIntervalM !== undefined} · {$_('route-frame-contour-interval', { values: { interval: contourIntervalM } })}{/if}</span>{#if contourStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-contours" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
+                                    </div>
+                                {/if}
+                                {#if outputMode === 'frame' && !webglUnavailable}
+                                    <div class="toggle-row"><Label for="terrain3d-toggle">{$_('route-frame-terrain3d')}</Label><Switch id="terrain3d-toggle" data-testid="terrain3d-toggle" checked={design.showTerrain3d ?? false} onCheckedChange={changeTerrain3d} disabled={exportState !== 'idle'} /></div>
+                                    {#if design.showTerrain3d}
+                                        <div class="contour-controls sub-controls">
+                                            <div class="range-label"><Label for="terrain3d-strength">{$_('route-frame-terrain3d-strength')}</Label><output for="terrain3d-strength">{design.terrain3dStrength ?? 3} / 5</output></div>
+                                            <Slider type="single" min={1} max={5} step={1} value={design.terrain3dStrength ?? 3} onValueChange={changeTerrain3dStrength} disabled={exportState !== 'idle'} thumbProps={{ 'id': "terrain3d-strength", 'data-testid': "terrain3d-strength", 'aria-label': $_('route-frame-terrain3d-strength'), 'aria-valuetext': $_('route-frame-terrain3d-strength-value', { values: { value: design.terrain3dStrength ?? 3 } }) }} />
+                                            <div class="range-captions"><span>{$_('route-frame-subtle')}</span><span>{$_('route-frame-bold')}</span></div>
+                                            <p class="microcopy">{$_('route-frame-terrain3d-note')}</p>
+                                            <p class="contour-status" class:contour-warning={terrainStatus === 'unavailable'} data-testid="terrain3d-status" data-state={terrainStatus} data-error={terrainStatus === 'unavailable' ? terrainFailure : undefined} role="status" aria-live="polite"><span>{$_(`route-frame-terrain3d-${terrainStatus}`)}{#if terrainStatus === 'unavailable' && terrainFailure} · {$_(`route-frame-terrain-error-${terrainFailure}`)}{/if}</span>{#if terrainStatus === 'unavailable'}<Button variant="link" size="sm" data-testid="retry-terrain3d" onclick={retryPreview}>{$_('route-frame-contour-retry')}</Button>{/if}</p>
+                                        </div>
+                                    {/if}
+                                {/if}
+                            </Accordion.Content>
+                        </Accordion.Item>
+                        {/if}
+
+                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('route')}
+                        <Accordion.Item value="route" class="editor-section">
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">05</span>{$_('route-frame-section-route')}</span></Accordion.Trigger>
+                            <Accordion.Content class="section-content">
+                                {#if outputMode === 'poster'}
+                                    <Label>{$_('route-frame-route-color-mode')}</Label>
+                                    <div class="map-style-options" role="group" aria-label={$_('route-frame-route-color-mode')}>
+                                        {#each routeColorOptions as mode}
+                                            <Button variant={routeColorMode === mode ? 'secondary' : 'outline'} class="map-style-button" data-testid={`route-color-${mode}`} aria-pressed={routeColorMode === mode} onclick={() => setRouteColorMode(mode)} disabled={exportState !== 'idle'}>{$_(`route-frame-route-color-${mode}`)}</Button>
+                                        {/each}
+                                    </div>
+                                    {#if routeColorMode === 'custom'}
+                                        <div class="route-color-swatches" role="group" aria-label={$_('route-frame-route-custom-color')}>
+                                            {#each ROUTE_CUSTOM_COLORS as swatch}
+                                                <button
+                                                    type="button"
+                                                    class={`route-color-swatch ${routeColor.toUpperCase() === swatch ? 'chosen' : ''}`}
+                                                    style:background={swatch}
+                                                    data-testid={`route-swatch-${swatch.slice(1).toLowerCase()}`}
+                                                    aria-label={swatch}
+                                                    aria-pressed={routeColor.toUpperCase() === swatch}
+                                                    onclick={() => setCustomRouteColor(swatch)}
+                                                    disabled={exportState !== 'idle'}
+                                                ></button>
+                                            {/each}
+                                            <label class="route-color-picker" title={$_('route-frame-route-custom-picker')}>
+                                                <input
+                                                    type="color"
+                                                    data-testid="route-color-picker"
+                                                    aria-label={$_('route-frame-route-custom-picker')}
+                                                    value={routeColor}
+                                                    oninput={(event) => setCustomRouteColor(event.currentTarget.value)}
+                                                    disabled={exportState !== 'idle'}
+                                                />
+                                                <span>+</span>
+                                            </label>
+                                        </div>
+                                    {:else if routeColorMode === 'elevation'}
+                                        <div class="overlay-palette-grid" role="group" aria-label={$_('route-frame-overlay-palette')}>
+                                            {#each OVERLAY_ELEVATION_PALETTE_IDS as paletteId}
+                                                <Button
+                                                    variant="outline"
+                                                    class={`overlay-palette-card ${elevationPalette === paletteId ? 'chosen' : ''}`}
+                                                    data-testid={`overlay-palette-${paletteId}`}
+                                                    aria-pressed={elevationPalette === paletteId}
+                                                    onclick={() => setOverlayElevationPalette(paletteId)}
+                                                    disabled={exportState !== 'idle'}
+                                                >
+                                                    <span class="overlay-palette-bar" style:background={getOverlayElevationGradientCss(paletteId)} aria-hidden="true"></span>
+                                                    <span class="overlay-palette-name">{$_(`route-frame-overlay-palette-${paletteId}`)}</span>
+                                                </Button>
+                                            {/each}
+                                        </div>
+                                        {#if hudActive}
+                                            <div class="toggle-row"><Label for="overlay-legend-toggle">{$_('route-frame-overlay-show-legend')}</Label><Switch id="overlay-legend-toggle" data-testid="overlay-legend-toggle" checked={overlay.showElevationLegend ?? true} onCheckedChange={(checked) => { overlay = { ...overlay, showElevationLegend: checked }; activePreset = null; }} disabled={exportState !== 'idle'} /></div>
+                                        {/if}
+                                    {/if}
+                                    <Separator class="control-separator" />
+                                {/if}
+                                <div class="range-label"><Label for="route-width">{$_('route-frame-width')}</Label><output for="route-width">{design.routeWidth.toFixed(1)} mm</output></div>
+                                <Slider type="single" min={0.8} max={3} step={0.1} value={design.routeWidth} onValueChange={(value) => design.routeWidth = value} thumbProps={{ 'id': "route-width", 'aria-label': $_('route-frame-width') }} />
+                                {#if hudActive && !geoLocked}
+                                    <div class="range-label"><Label for="overlay-route-scale">{$_('route-frame-overlay-route-scale')}</Label><output for="overlay-route-scale">{Math.round(resolvedOverlay.routeBox.scale * 100)}%</output></div>
+                                    <Slider type="single" min={18} max={95} step={1} value={Math.round(resolvedOverlay.routeBox.scale * 100)} onValueChange={(value) => scaleOverlayRoute(value / 100)} disabled={exportState !== 'idle'} thumbProps={{ 'id': 'overlay-route-scale', 'data-testid': 'overlay-route-scale', 'aria-label': $_('route-frame-overlay-route-scale') }} />
+                                {/if}
+                                {#if outputMode === 'frame'}
+                                    <div class="range-label"><Label for="relief">{$_('route-frame-relief')}</Label><output for="relief">{design.relief.toFixed(1)}×</output></div>
+                                    <Slider type="single" min={0.5} max={2} step={0.1} value={design.relief} onValueChange={(value) => design.relief = value} thumbProps={{ 'id': "relief", 'aria-label': $_('route-frame-relief') }} />
+                                    <div class="range-captions"><span>{$_('route-frame-subtle')}</span><span>{$_('route-frame-bold')}</span></div>
+                                {/if}
+                                {#if outputMode === 'poster'}
+                                    <Separator class="control-separator" />
+                                    <Label>{$_('route-frame-overlay-markers')}</Label>
+                                    <div class="map-style-options" role="group" aria-label={$_('route-frame-overlay-markers')}>
+                                        {#each overlayMarkerOptions as style}
+                                            <Button variant={markerStyle === style ? 'secondary' : 'outline'} class="map-style-button" data-testid={`overlay-marker-${style}`} aria-pressed={markerStyle === style} onclick={() => setOverlayMarkerStyle(style)} disabled={exportState !== 'idle'}>{$_(`route-frame-overlay-marker-${style}`)}</Button>
+                                        {/each}
+                                    </div>
+                                {/if}
+                            </Accordion.Content>
+                        </Accordion.Item>
+                        {/if}
+
+                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('waypoints')}
+                        <Accordion.Item value="waypoints" class="editor-section">
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">06</span>{$_('route-frame-section-waypoints')}</span></Accordion.Trigger>
+                            <Accordion.Content class="section-content">
+                                {#if outputMode === 'poster'}
+                                    <div class="toggle-row"><Label for="waypoints-toggle">{$_('route-frame-waypoints-show')}</Label><Switch id="waypoints-toggle" data-testid="waypoints-toggle" checked={showWaypoints} onCheckedChange={(checked) => { showWaypoints = checked; if (!checked) waypointPickMode = false; }} disabled={exportState !== 'idle'} /></div>
+                                    <Label class="overlay-sub-label">{$_('route-frame-waypoints-quick-label')}</Label>
+                                    <div class="waypoint-quick-grid" role="group" aria-label={$_('route-frame-waypoints-quick-label')}>
+                                        {#each BUILTIN_WAYPOINT_KINDS as kind}
+                                            {@const active = hasBuiltinWaypointKind(kind)}
+                                            {@const needsEle = (kind === 'peak' || kind === 'low') && !trackHasElevation}
+                                            <Button
+                                                variant={active ? 'secondary' : 'outline'}
+                                                size="sm"
+                                                class={`waypoint-quick-chip ${active ? 'chosen' : ''}`}
+                                                data-testid={`waypoint-quick-${kind}`}
+                                                aria-pressed={active}
+                                                onclick={() => toggleBuiltinWaypoint(kind)}
+                                                disabled={exportState !== 'idle' || needsEle}
+                                            >
+                                                <span class="waypoint-kind-dot" style:background={WAYPOINT_KIND_COLORS[kind]} aria-hidden="true"></span>
+                                                <span>{$_(`route-frame-waypoints-kind-${kind}`)}</span>
+                                            </Button>
+                                        {/each}
+                                    </div>
+                                    <div class="waypoint-actions">
+                                        <Button variant="outline" size="sm" class="waypoint-action-btn" data-testid="waypoint-add" onclick={addWaypointAtSmartSpot} disabled={exportState !== 'idle'}>
+                                            <Plus size={15} aria-hidden="true" />{$_('route-frame-waypoints-add-custom')}
+                                        </Button>
+                                        <Button variant={waypointPickMode ? 'secondary' : 'outline'} size="sm" class={`waypoint-action-btn ${waypointPickMode ? 'chosen' : ''}`} data-testid="waypoint-pick-toggle" aria-pressed={waypointPickMode} onclick={() => { waypointPickMode = !waypointPickMode; if (waypointPickMode) showWaypoints = true; }} disabled={exportState !== 'idle'}>
+                                            <Crosshair size={15} aria-hidden="true" />{$_(waypointPickMode ? 'route-frame-waypoints-pick-cancel' : 'route-frame-waypoints-pick')}
+                                        </Button>
+                                    </div>
+                                    {#if trackWaypointCandidates.length > 0}
+                                        <Dialog.Root bind:open={() => trackWaypointPickerOpen, (open) => { if (!open || exportState === 'idle') trackWaypointPickerOpen = open; }}>
+                                            <Dialog.Trigger disabled={exportState !== 'idle'}>
+                                                {#snippet child({ props })}
+                                                    <Button {...props} variant="outline" size="sm" class="waypoint-file-picker-btn" data-testid="waypoint-file-picker-open">
+                                                        <span class="waypoint-file-picker-btn-label">
+                                                            <MapPin size={15} aria-hidden="true" />
+                                                            <span>{$_('route-frame-waypoints-from-track', { values: { count: trackWaypointCandidates.length } })}</span>
+                                                        </span>
+                                                        {#if pickedFileWaypointCount > 0}
+                                                            <Badge variant="secondary" class="waypoint-file-picker-badge">{$_('route-frame-waypoints-from-track-selected', { values: { count: pickedFileWaypointCount } })}</Badge>
+                                                        {/if}
+                                                    </Button>
+                                                {/snippet}
+                                            </Dialog.Trigger>
+                                            <Dialog.Content class="track-wpt-picker" data-testid="waypoint-file-picker-dialog" aria-describedby={undefined}>
+                                                <div class="theme-picker-header">
+                                                    <div class="track-wpt-picker-heading">
+                                                        <Dialog.Title>{$_('route-frame-waypoints-picker-title')}</Dialog.Title>
+                                                        <Badge variant="secondary">{$_('route-frame-waypoints-picker-count', { values: { count: waypoints.length } })}</Badge>
+                                                    </div>
+                                                    <Dialog.Close>
+                                                        {#snippet child({ props })}
+                                                            <Button {...props} variant="ghost" size="icon" class="theme-picker-close" aria-label={$_('route-frame-theme-picker-close')}><X size={20} aria-hidden="true" /></Button>
+                                                        {/snippet}
+                                                    </Dialog.Close>
+                                                </div>
+                                                <div class="track-wpt-picker-toolbar">
+                                                    <div class="track-wpt-search-wrap">
+                                                        <Search size={15} class="track-wpt-search-icon" aria-hidden="true" />
+                                                        <Input
+                                                            class="track-wpt-search-input"
+                                                            data-testid="waypoint-file-search"
+                                                            placeholder={$_('route-frame-waypoints-picker-search')}
+                                                            bind:value={trackWaypointSearch}
+                                                        />
+                                                        {#if trackWaypointSearch}
+                                                            <Button variant="ghost" size="icon" class="track-wpt-search-clear" onclick={() => { trackWaypointSearch = ''; }} aria-label="Clear">
+                                                                <X size={14} aria-hidden="true" />
+                                                            </Button>
+                                                        {/if}
+                                                    </div>
+                                                    <p class="microcopy track-wpt-picker-hint">{$_('route-frame-waypoints-picker-hint')}</p>
+                                                </div>
+                                                <div class="track-wpt-picker-body" data-testid="waypoint-file-list">
+                                                    {#if filteredTrackWaypointCandidates.length === 0}
+                                                        <p class="track-wpt-picker-empty">{$_('route-frame-waypoints-picker-empty')}</p>
+                                                    {:else}
+                                                        <div class="track-wpt-option-list">
+                                                            {#each filteredTrackWaypointCandidates as candidate, cIdx (candidate.key)}
+                                                                {@const selected = isTrackWaypointSelected(candidate.key)}
+                                                                <button
+                                                                    type="button"
+                                                                    class={`track-wpt-option ${selected ? 'chosen' : ''}`}
+                                                                    data-testid={`waypoint-file-option-${cIdx}`}
+                                                                    aria-pressed={selected}
+                                                                    disabled={exportState !== 'idle'}
+                                                                    onclick={() => toggleTrackWaypointCandidate(candidate)}
+                                                                >
+                                                                    <span class={`track-wpt-check ${selected ? 'checked' : ''}`} aria-hidden="true">
+                                                                        {#if selected}<Check size={12} strokeWidth={3} />{/if}
+                                                                    </span>
+                                                                    <span class="track-wpt-option-main">
+                                                                        <span class="track-wpt-option-name">{candidate.raw.name}</span>
+                                                                        <span class="track-wpt-option-meta">
+                                                                            {candidate.distanceKm.toFixed(1)} km{#if candidate.elevation !== null} · {Math.round(candidate.elevation)} m{/if}
+                                                                        </span>
+                                                                    </span>
+                                                                </button>
+                                                            {/each}
+                                                        </div>
+                                                    {/if}
+                                                </div>
+                                                <div class="track-wpt-picker-footer">
+                                                    <Button variant="default" size="sm" onclick={() => { trackWaypointPickerOpen = false; }}>
+                                                        {$_('route-frame-waypoints-picker-done')}
+                                                    </Button>
+                                                </div>
+                                            </Dialog.Content>
+                                        </Dialog.Root>
+                                    {/if}
+                                    {#if waypointPickMode}
+                                        <p class="microcopy waypoint-pick-banner" role="status">{$_('route-frame-waypoints-pick-hint')}</p>
+                                    {/if}
+                                    {#if waypoints.length > 0}
+                                        <div class="waypoint-list" data-testid="waypoint-list">
+                                            {#each waypoints as item, index (item.id)}
+                                                {@const kind = item.kind ?? 'custom'}
+                                                {@const isEndpoint = kind === 'start' || kind === 'end'}
+                                                {@const badgeColor = kind === 'custom' ? (routeColorMode === 'custom' ? routeColor : currentTheme.palette.route) : WAYPOINT_KIND_COLORS[kind]}
+                                                <div class="waypoint-card" data-testid={`waypoint-item-${index}`} data-waypoint-kind={kind}>
+                                                    <div class="waypoint-card-top">
+                                                        <span class="waypoint-kind-pill" title={$_(`route-frame-waypoints-kind-${kind}`)}>
+                                                            <span class="waypoint-kind-dot" style:background={badgeColor} aria-hidden="true"></span>
+                                                            {#if kind !== 'custom'}<span>{$_(`route-frame-waypoints-kind-${kind}`)}</span>{/if}
+                                                        </span>
+                                                        <Input
+                                                            class="waypoint-name-input"
+                                                            data-testid={`waypoint-name-${index}`}
+                                                            maxlength={40}
+                                                            placeholder={$_(isEndpoint ? 'route-frame-waypoints-endpoint-placeholder' : 'route-frame-waypoints-name-placeholder')}
+                                                            value={item.name}
+                                                            oninput={(event) => updateWaypointName(item.id, event.currentTarget.value)}
+                                                            disabled={exportState !== 'idle'}
+                                                        />
+                                                        <Button variant="ghost" size="icon" class="waypoint-delete-btn" data-testid={`waypoint-remove-${index}`} aria-label={$_('route-frame-waypoints-remove')} onclick={() => removeWaypoint(item.id)} disabled={exportState !== 'idle'}>
+                                                            <Trash2 size={15} aria-hidden="true" />
+                                                        </Button>
+                                                    </div>
+                                                    <div class="waypoint-card-meta">
+                                                        <span class="waypoint-meta-text">
+                                                            {(item.distanceKm ?? 0).toFixed(2)} km{#if item.elevation !== null} · {Math.round(item.elevation)} m{/if}
+                                                        </span>
+                                                        {#if item.elevation !== null && waypointHasVisibleLabel(item)}
+                                                            <label class="waypoint-ele-toggle">
+                                                                <input type="checkbox" checked={item.showElevation !== false} onchange={(event) => toggleWaypointElevation(item.id, event.currentTarget.checked)} disabled={exportState !== 'idle'} />
+                                                                <span>{$_('route-frame-waypoints-show-ele')}</span>
+                                                            </label>
+                                                        {/if}
+                                                    </div>
+                                                    {#if kind === 'custom'}
+                                                        <div class="waypoint-slider-row">
+                                                            <span class="waypoint-slider-label">{$_('route-frame-waypoints-position')}</span>
+                                                            <Slider
+                                                                type="single"
+                                                                min={0}
+                                                                max={100}
+                                                                step={1}
+                                                                value={Math.round(item.progress * 100)}
+                                                                onValueChange={(value) => slideWaypointProgress(item.id, value)}
+                                                                disabled={exportState !== 'idle'}
+                                                                thumbProps={{ 'data-testid': `waypoint-progress-${index}`, 'aria-label': $_('route-frame-waypoints-position') }}
+                                                            />
+                                                            <output>{Math.round(item.progress * 100)}%</output>
+                                                        </div>
+                                                    {/if}
+                                                </div>
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                    <p class="microcopy">{$_('route-frame-waypoints-drag-hint')}</p>
+                                {:else}
+                                    <p class="microcopy overlay-frame-note">{$_('route-frame-overlay-poster-only')}</p>
+                                {/if}
+                            </Accordion.Content>
+                        </Accordion.Item>
+                        {/if}
+
+                        {#if !isMobile.current || mobileToolSections[mobileTool].includes('typography')}
+                        <Accordion.Item value="typography" class="editor-section">
+                            <Accordion.Trigger level={2} class="section-trigger"><span class="section-title"><span class="step">07</span>{$_('route-frame-section-typography')}</span></Accordion.Trigger>
+                            <Accordion.Content class="section-content">
+                                {#if outputMode === 'poster'}
+                                    <Label>{$_('route-frame-typography-layout')}</Label>
+                                    <ToggleGroup.Root type="single" bind:value={() => effectiveTypographyLayout, (value) => { if (value === 'stacked' || value === 'split' || value === 'hud') selectTypographyLayout(value); }} class="style-mode-toggle" aria-label={$_('route-frame-typography-layout')} disabled={exportState !== 'idle'}>
+                                        {#each typographyLayoutOptions as layoutOption}
+                                            <ToggleGroup.Item value={layoutOption} data-testid={`layout-${layoutOption}`}>{$_(`route-frame-layout-${layoutOption}`)}</ToggleGroup.Item>
+                                        {/each}
+                                    </ToggleGroup.Root>
+                                    {#if hudActive}
+                                        <div class="hud-extra-controls" data-testid="overlay-controls">
+                                            <div class="toggle-row"><Label for="overlay-title-toggle">{$_('route-frame-overlay-show-title')}</Label><Switch id="overlay-title-toggle" data-testid="overlay-title-toggle" checked={resolvedOverlay.showTitle} onCheckedChange={(checked) => { overlay = { ...overlay, showTitle: checked }; activePreset = null; }} disabled={exportState !== 'idle'} /></div>
+                                            <div class="copy-fields overlay-manual-inputs">
+                                                <Label for="overlay-weather">{$_('route-frame-overlay-weather')}</Label>
+                                                <Input id="overlay-weather" data-testid="overlay-weather" maxlength={32} placeholder={$_('route-frame-overlay-weather-placeholder')} value={overlay.weatherText ?? ''} oninput={(event) => { overlay = { ...overlay, weatherText: event.currentTarget.value }; }} disabled={exportState !== 'idle'} />
+                                            </div>
+                                            <div class="overlay-reset-row">
+                                                <Button variant="ghost" size="sm" data-testid="overlay-reset-layout" onclick={resetOverlayLayout} disabled={exportState !== 'idle'}>{@render icon('reset', 14)}{$_('route-frame-overlay-reset-layout')}</Button>
+                                            </div>
+                                            <p class="microcopy">{$_(geoLocked ? 'route-frame-overlay-geo-locked-hint' : 'route-frame-overlay-drag-hint')}</p>
+                                        </div>
+                                    {/if}
+                                    <Separator class="control-separator" />
+                                {/if}
+                                <p class="subsection-heading">{$_('route-frame-typography-content')}</p>
+                                <div class="copy-fields">
+                                    <Label for="frame-title">{$_('route-frame-title')}</Label><Input id="frame-title" data-testid="frame-title" maxlength={80} bind:value={design.title} oninput={() => titleEditRevision++} />
+                                    <Label for="frame-subtitle">{$_('route-frame-subtitle')}</Label><Input id="frame-subtitle" data-testid="frame-subtitle" maxlength={120} bind:value={design.subtitle} oninput={() => { subtitleEdited = true; subtitleEditRevision++; }} />
+                                </div>
+                                <div class="toggle-row"><Label for="difficulty-toggle">{$_('route-frame-show-difficulty')}</Label><Switch id="difficulty-toggle" data-testid="difficulty-toggle" checked={design.showDifficulty ?? false} onCheckedChange={(checked) => { design.showDifficulty = checked; }} disabled={exportState !== 'idle'} /></div>
+                                {#if design.showDifficulty}
+                                    <div class="difficulty-picker sub-controls" data-testid="difficulty-picker">
+                                        <div class="difficulty-stars-row">
+                                            <div class="difficulty-stars" role="group" aria-label={$_('route-frame-difficulty-stars-label')}>
+                                                {#each difficultyLevels as level}
+                                                    {@const filled = level <= activeDifficultyLevel}
+                                                    <button
+                                                        type="button"
+                                                        class={`difficulty-star-btn ${filled ? 'filled' : ''}`}
+                                                        data-testid={`difficulty-star-${level}`}
+                                                        aria-label={$_('route-frame-difficulty-star-n', { values: { stars: level } })}
+                                                        aria-pressed={design.difficultyLevel === level}
+                                                        onclick={() => { design.difficultyLevel = level; }}
+                                                        disabled={exportState !== 'idle'}
+                                                    >
+                                                        <Star size={16} fill={filled ? 'currentColor' : 'none'} strokeWidth={1.8} aria-hidden="true" />
+                                                    </button>
+                                                {/each}
+                                            </div>
+                                            <div class="difficulty-meta-actions">
+                                                <Badge variant="secondary" data-testid="difficulty-level-badge">{getFrameTypographyLabels(language).difficultyLevels[activeDifficultyLevel - 1]}</Badge>
+                                                {#if design.difficultyLevel}
+                                                    <Button variant="ghost" size="sm" class="difficulty-auto-btn" data-testid="difficulty-auto-reset" onclick={() => { design.difficultyLevel = null; }} disabled={exportState !== 'idle'}>{$_('route-frame-difficulty-auto')}</Button>
+                                                {/if}
+                                            </div>
+                                        </div>
+                                        <p class="microcopy">{$_('route-frame-difficulty-score-hint', { values: { score: autoDifficulty.score.toFixed(2) } })}</p>
+                                    </div>
+                                {/if}
+                                <div class="toggle-row"><Label for="stats-toggle">{$_('route-frame-stats')}</Label><Switch id="stats-toggle" bind:checked={design.showStats} /></div>
+                                {#if design.showStats}
+                                    <div class="sub-controls shared-stats-picker">
+                                        <div class="range-label overlay-stats-header"><Label>{$_('route-frame-overlay-stats-picker')}</Label><output>{activeSelectedStats.length} / {OVERLAY_MAX_STATS}</output></div>
+                                        <div class="overlay-stats-chips" role="group" aria-label={$_('route-frame-overlay-stats-picker')}>
+                                            {#each availableStatIds as statId}
+                                                {@const selected = activeSelectedStats.includes(statId)}
+                                                <Button
+                                                    variant={selected ? 'secondary' : 'outline'}
+                                                    class={`overlay-stat-chip ${selected ? 'chosen' : ''}`}
+                                                    data-testid={`overlay-stat-${statId}`}
+                                                    aria-pressed={selected}
+                                                    onclick={() => toggleVisibleStat(statId)}
+                                                    disabled={exportState !== 'idle' || (!selected && activeSelectedStats.length >= OVERLAY_MAX_STATS)}
+                                                >{$_(`route-frame-overlay-stat-${statId}`)}</Button>
+                                            {/each}
+                                        </div>
+                                        <p class="microcopy overlay-manual-note">{$_('route-frame-overlay-stats-note')}</p>
+                                    </div>
+                                {/if}
+                                <Separator class="control-separator" />
+                                <p class="subsection-heading">{$_('route-frame-typography-readability')}</p>
+                                {#if outputMode === 'poster'}
+                                    <Label>{$_('route-frame-overlay-ink')}</Label>
+                                    <div class="map-style-options ink-mode-options" role="group" aria-label={$_('route-frame-overlay-ink')}>
+                                        {#each overlayInkOptions as mode}
+                                            <Button variant={inkMode === mode ? 'secondary' : 'outline'} class="map-style-button" data-testid={`overlay-ink-${mode}`} aria-pressed={inkMode === mode} onclick={() => setOverlayInkMode(mode)} disabled={exportState !== 'idle'}>{$_(`route-frame-overlay-ink-${mode}`)}</Button>
+                                        {/each}
+                                    </div>
+                                {/if}
+                                <div class="mask-controls sub-controls">
+                                    <div class="range-label"><Label for="mask-opacity">{$_('route-frame-mask-opacity')}</Label><output for="mask-opacity">{design.maskOpacity ?? 100}%</output></div>
+                                    <Slider type="single" min={0} max={100} step={5} value={design.maskOpacity ?? 100} onValueChange={changeMaskOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "mask-opacity", 'data-testid': "mask-opacity", 'aria-label': $_('route-frame-mask-opacity'), 'aria-valuetext': $_('route-frame-mask-opacity-value', { values: { value: design.maskOpacity ?? 100 } }) }} />
+                                </div>
+                                {#if outputMode === 'poster'}
+                                    <Label class="overlay-sub-label">{$_('route-frame-text-effect')}</Label>
+                                    <div class="map-style-options" role="group" aria-label={$_('route-frame-text-effect')}>
+                                        {#each textEffectOptions as effectOption}
+                                            <Button variant={textEffect === effectOption ? 'secondary' : 'outline'} class="map-style-button" data-testid={`text-effect-${effectOption}`} aria-pressed={textEffect === effectOption} onclick={() => setTextEffect(effectOption)} disabled={exportState !== 'idle'}>{$_(`route-frame-text-effect-${effectOption}`)}</Button>
+                                        {/each}
+                                    </div>
+                                    {#if textEffect !== 'none'}
+                                        <div class="sub-controls">
+                                            <div class="range-label"><Label for="text-effect-strength">{$_('route-frame-text-effect-strength')}</Label><output for="text-effect-strength">{textEffectStrength}%</output></div>
+                                            <Slider type="single" min={0} max={100} step={5} value={textEffectStrength} onValueChange={changeTextEffectStrength} disabled={exportState !== 'idle'} thumbProps={{ 'id': "text-effect-strength", 'data-testid': "text-effect-strength", 'aria-label': $_('route-frame-text-effect-strength'), 'aria-valuetext': $_('route-frame-text-effect-strength-value', { values: { value: textEffectStrength } }) }} />
+                                        </div>
+                                    {/if}
+                                {/if}
+                            </Accordion.Content>
+                        </Accordion.Item>
+                        {/if}
                     </Accordion.Root>
                     <section class="tool-guide" aria-labelledby="route-frame-guide-title">
                         <h2 id="route-frame-guide-title">{$_('route-frame-guide-heading')}</h2>
@@ -1019,7 +2009,7 @@
 {/snippet}
 
 <BitsConfig defaultPortalTo="#route-frame-portals">
-<main class="studio route-frame-ui" data-testid="route-frame-studio" data-output-mode={outputMode} data-poster-ratio={posterRatio} data-ready={previewReady ? 'true' : 'false'} data-webgl={webglUnavailable ? 'unavailable' : 'available'} data-map-style={design.mapStyle ?? 'vector'} data-map-status={mapStatus} data-map-provider={mapStatus === 'ready' && design.showMap && design.mapStyle === 'satellite' && !design.photoDataUrl ? satelliteDetails?.provider : undefined} data-contour-status={contourStatus} data-terrain-overlay-status={terrainOverlayStatus} data-terrain3d-status={terrainStatus} data-theme={design.theme}>
+<main class="studio route-frame-ui" data-testid="route-frame-studio" data-output-mode={outputMode} data-poster-style={hudActive ? 'outdoor-overlay' : 'editorial'} data-typography-style={resolvedAppearance.typographyStyle} data-typography-layout={resolvedAppearance.typographyLayout} data-text-effect={resolvedAppearance.textEffect} data-route-color-mode={resolvedAppearance.routeColorMode} data-poster-ratio={posterRatio} data-ready={previewReady ? 'true' : 'false'} data-webgl={webglUnavailable ? 'unavailable' : 'available'} data-map-style={design.mapStyle ?? 'vector'} data-map-status={mapStatus} data-map-provider={mapStatus === 'ready' && design.showMap && design.mapStyle === 'satellite' ? satelliteDetails?.provider : undefined} data-contour-status={contourStatus} data-terrain-overlay-status={terrainOverlayStatus} data-terrain3d-status={terrainStatus} data-theme={design.theme}>
     <h1 class="sr-only">{$_('route-frame-heading')}</h1>
     <div class="workspace">
         {#if !isMobile.current}
@@ -1045,11 +2035,12 @@
                 <div class="export-buttons">
                     {#if outputMode === 'poster'}
                         <Button class="export-button" data-testid="export-poster" onclick={exportImage} disabled={posterExportDisabled} aria-busy={exportState === 'poster'}>{#if exportState === 'poster'}<LoaderCircle size={18} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('download', 18)}{/if}{exportState === 'poster' ? $_('route-frame-exporting') : $_('route-frame-export-poster')}</Button>
+                        <Button variant="outline" class="export-button export-psd-button" data-testid="export-psd" onclick={exportPsd} disabled={posterExportDisabled} aria-busy={exportState === 'psd'}>{#if exportState === 'psd'}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}<Layers size={17} aria-hidden="true" />{/if}{exportState === 'psd' ? $_('route-frame-exporting-psd') : $_('route-frame-export-psd')}</Button>
                     {:else}
                         <Button class="export-button" data-testid="purchase-frame" aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={18} aria-hidden="true" />{$_('route-frame-purchase-frame')}</Button>
                     {/if}
                 </div>
-                {#if exportNotice}<p class="export-message" class:error={exportNotice === 'error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
+                {#if exportNotice}<p class="export-message" class:error={exportNotice === 'error' || exportNotice === 'psd-error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
             </footer>
         </aside>
         {/if}
@@ -1068,7 +2059,27 @@
                     {#if outputMode === 'frame' && !webglUnavailable}
                         {#key mapRevision}<FramePreview bind:this={preview} {track} {design} {view} {language} onready={(ready) => sceneReady = ready} onerror={() => { webglUnavailable = true; sceneReady = false; terrainStatus = 'off'; }} onmapstatus={(status) => { mapStatus = status; if (status !== 'ready') satelliteDetails = undefined; }} onsatellitedetails={(details) => satelliteDetails = details} oncontourstatus={(status, intervalM) => { contourStatus = status; contourIntervalM = intervalM; if (status !== 'unavailable') contourFailure = undefined; }} onterrainstatus={(status) => { terrainStatus = status; if (status !== 'unavailable') terrainFailure = undefined; }} onterrainoverlaystatus={(status) => { terrainOverlayStatus = status; if (status !== 'unavailable') terrainOverlayFailure = undefined; }} oncontourfailure={(failure) => contourFailure = failure} onterrainfailure={(failure) => terrainFailure = failure} onterrainoverlayfailure={(failure) => terrainOverlayFailure = failure} />{/key}
                     {:else}
-                        <PosterPreview bind:this={posterPreview} src={fallbackImage} alt={$_('route-frame-poster-alt')} updating={previewLoading} {language} />
+                        <PosterPreview
+                            bind:this={posterPreview}
+                            src={fallbackImage}
+                            alt={$_('route-frame-poster-alt')}
+                            updating={previewLoading}
+                            {language}
+                            hudDragActive={hudActive}
+                            routeDragActive={hudActive && !geoLocked}
+                            hudBounds={overlayDragBounds?.hud}
+                            routeBounds={overlayDragBounds?.route}
+                            routeScale={resolvedOverlay.routeBox.scale}
+                            {waypointHandles}
+                            {waypointPickMode}
+                            snapWaypointAnchor={snapWaypointAnchorOnCanvas}
+                            onHudMove={moveOverlayHud}
+                            onRouteMove={moveOverlayRoute}
+                            onRouteScale={scaleOverlayRoute}
+                            onWaypointLabelMove={moveWaypointLabel}
+                            onWaypointAnchorMove={moveWaypointAnchor}
+                            onWaypointPick={addWaypointFromCanvasPick}
+                        />
                         {#if posterPreviewError}<div class="preview-error" role="alert"><p>{$_('route-frame-preview-error')}</p><Button variant="outline" onclick={retryPreview}>{$_('route-frame-preview-retry')}</Button></div>{/if}
                     {/if}
                     {#if previewLoading}
@@ -1081,7 +2092,7 @@
                     {/if}
                 </div>
             </section>
-            {#if isMobile.current && ((mapStatus === 'unavailable' && design.showMap && !design.photoDataUrl) || (outputMode === 'frame' && webglUnavailable))}<aside class="canvas-notice">{@render previewStatus()}</aside>{/if}
+            {#if isMobile.current && ((mapStatus === 'unavailable' && design.showMap) || (outputMode === 'frame' && webglUnavailable))}<aside class="canvas-notice">{@render previewStatus()}</aside>{/if}
         </section>
     </div>
     {#if isMobile.current}
@@ -1101,7 +2112,7 @@
                 <Button size="icon" class="mobile-download" data-testid="purchase-frame" aria-label={$_('route-frame-purchase-frame')} aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={25} strokeWidth={2.2} aria-hidden="true" /></Button>
             {/if}
         </nav>
-        {#if exportNotice}<p class="mobile-export-message" class:error={exportNotice === 'error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
+        {#if exportNotice}<p class="mobile-export-message" class:error={exportNotice === 'error' || exportNotice === 'psd-error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
         <Sheet.Root bind:open={mobileSettingsOpen}>
             <Sheet.Content side="bottom" id="mobile-settings-sheet" data-testid="mobile-settings-sheet" class="mobile-settings-sheet" showCloseButton={false} aria-describedby={undefined} onCloseAutoFocus={(event) => { event.preventDefault(); if (mobileReturnFocus?.isConnected) mobileReturnFocus.focus(); }}>
                 <Sheet.Header class="mobile-sheet-header">
@@ -1114,6 +2125,7 @@
             </Sheet.Content>
         </Sheet.Root>
     {/if}
+    <Input bind:ref={photoFileInput} type="file" class="hidden" accept="image/jpeg,image/png,image/webp" data-testid="photo-file" aria-label={$_('route-frame-photo-add')} onchange={pickPhoto} disabled={photoImporting || exportState !== 'idle'} />
     <CreatorDialogs bind:purchaseOpen bind:aboutOpen />
     <SaveImageDialog bind:image={saveImage} returnFocus={exportReturnFocus} />
     <div id="route-frame-portals"></div>
@@ -1179,7 +2191,100 @@
     .studio :global(.track-summary dd) { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; letter-spacing: -.4px; color: #44403c; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .studio :global(.track-summary dd span) { font-size: 10px; font-weight: 400; color: #78716c; letter-spacing: 0; }
     .studio :global(.track-summary dd.unknown) { font-size: 13px; font-weight: 400; }
-    .studio :global(.current-theme) { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; color: #78716c; font-size: 12px; }
+    .studio :global(.current-theme) { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 12px; color: #78716c; font-size: 12px; }
+    .studio :global(.section-meta-row) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .studio :global(.subsection-heading) { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: #78716c; text-transform: uppercase; }
+    .studio :global(.route-color-swatches) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .studio :global(.route-color-swatch) { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 1.5px solid rgba(24, 24, 27, 0.18); cursor: pointer; transition: transform 0.12s ease, box-shadow 0.12s ease; }
+    .studio :global(.route-color-swatch:hover) { transform: scale(1.08); }
+    .studio :global(.route-color-swatch.chosen) { box-shadow: 0 0 0 2px white, 0 0 0 4px var(--ui-primary); }
+    .studio :global(.route-color-picker) { position: relative; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1.5px dashed #a8a29e; color: #57534e; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; }
+    .studio :global(.route-color-picker input) { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+    .studio :global(.waypoint-quick-grid) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+    .studio :global(.waypoint-quick-chip) { justify-content: flex-start; gap: 7px; height: auto; min-height: 34px; padding: 6px 10px; font-size: 12px; font-weight: 500; border-radius: 7px; box-shadow: none; }
+    .studio :global(.waypoint-quick-chip.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.waypoint-kind-dot) { width: 9px; height: 9px; flex-shrink: 0; border-radius: 50%; border: 1.5px solid white; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14); }
+    .studio :global(.waypoint-kind-pill) { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 11px; font-weight: 600; color: #57534e; white-space: nowrap; }
+    .studio :global(.waypoint-actions) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+    .studio :global(.waypoint-action-btn) { gap: 6px; height: auto; min-height: 36px; font-size: 12px; }
+    .studio :global(.waypoint-action-btn.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.waypoint-file-picker-btn) { width: 100%; justify-content: space-between; gap: 8px; height: auto; min-height: 36px; margin-top: 8px; padding: 6px 10px; font-size: 12px; }
+    .studio :global(.waypoint-file-picker-btn-label) { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+    .studio :global(.waypoint-file-picker-badge) { flex-shrink: 0; font-size: 11px; }
+    .studio :global(.track-wpt-picker) { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 0; width: min(520px, calc(100vw - 32px)); max-width: none; max-height: min(680px, calc(100dvh - 32px)); padding: 0; overflow: hidden; border-radius: 18px; background: white; }
+    .studio :global(.track-wpt-picker-heading) { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+    .studio :global(.track-wpt-picker-toolbar) { padding: 12px 18px 10px; border-bottom: 1px solid var(--ui-border); background: #faf9f8; }
+    .studio :global(.track-wpt-search-wrap) { position: relative; display: flex; align-items: center; }
+    .studio :global(.track-wpt-search-icon) { position: absolute; left: 10px; color: #a8a29e; pointer-events: none; }
+    .studio :global(.track-wpt-search-input) { padding-left: 32px; padding-right: 32px; background: white; font-size: 13px; }
+    .studio :global(.track-wpt-search-clear) { position: absolute; right: 4px; width: 28px; height: 28px; color: #78716c; }
+    .studio :global(.track-wpt-picker-hint) { margin: 6px 0 0; }
+    .studio :global(.track-wpt-picker-body) { min-height: 160px; overflow-y: auto; overscroll-behavior: contain; padding: 10px 18px 14px; }
+    .studio :global(.track-wpt-picker-empty) { margin: 28px 0; text-align: center; font-size: 13px; color: #78716c; }
+    .studio :global(.track-wpt-option-list) { display: grid; gap: 6px; }
+    .studio :global(.track-wpt-option) { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px; border: 1px solid var(--ui-border); border-radius: 9px; background: white; text-align: left; cursor: pointer; transition: border-color 0.12s ease, background-color 0.12s ease; }
+    .studio :global(.track-wpt-option:hover:not(:disabled)) { border-color: var(--ui-primary); background: var(--ui-primary-soft); }
+    .studio :global(.track-wpt-option.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.track-wpt-option:disabled) { opacity: 0.48; cursor: not-allowed; }
+    .studio :global(.track-wpt-check) { display: grid; place-items: center; width: 18px; height: 18px; flex-shrink: 0; border: 1.5px solid #c7c2bc; border-radius: 5px; background: white; color: white; }
+    .studio :global(.track-wpt-check.checked) { border-color: var(--ui-primary); background: var(--ui-primary); }
+    .studio :global(.track-wpt-option-main) { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex: 1; min-width: 0; }
+    .studio :global(.track-wpt-option-name) { font-size: 13px; font-weight: 500; color: #292524; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .studio :global(.track-wpt-option-meta) { flex-shrink: 0; font-size: 11px; color: #78716c; font-variant-numeric: tabular-nums; }
+    .studio :global(.track-wpt-picker-footer) { display: flex; justify-content: flex-end; padding: 10px 18px; border-top: 1px solid var(--ui-border); background: white; }
+    .studio :global(.waypoint-pick-banner) { padding: 8px 10px; border-radius: 7px; background: var(--ui-primary-soft); color: var(--ui-primary-text); border: 1px solid var(--ui-primary-tint); }
+    .studio :global(.waypoint-list) { display: grid; gap: 8px; margin-top: 10px; }
+    .studio :global(.waypoint-card) { display: grid; gap: 7px; padding: 9px 10px; border: 1px solid var(--ui-border); border-radius: 9px; background: #faf9f8; }
+    .studio :global(.waypoint-card-top) { display: flex; align-items: center; gap: 6px; }
+    .studio :global(.waypoint-name-input) { flex: 1; min-width: 0; height: 34px; font-size: 13px; background: white; }
+    .studio :global(.waypoint-delete-btn) { width: 32px; height: 32px; flex-shrink: 0; color: #78716c; }
+    .studio :global(.waypoint-delete-btn:hover) { color: #b45a40; }
+    .studio :global(.waypoint-card-meta) { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #78716c; font-variant-numeric: tabular-nums; }
+    .studio :global(.waypoint-ele-toggle) { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: #57534e; }
+    .studio :global(.waypoint-ele-toggle input) { accent-color: var(--ui-primary); }
+    .studio :global(.waypoint-slider-row) { display: grid; grid-template-columns: auto minmax(0, 1fr) 34px; align-items: center; gap: 8px; }
+    .studio :global(.waypoint-slider-label) { font-size: 11px; color: #78716c; white-space: nowrap; }
+    .studio :global(.waypoint-slider-row output) { text-align: right; font-size: 11px; color: var(--ui-primary-text); font-variant-numeric: tabular-nums; }
+    .studio :global(.difficulty-picker) { margin-bottom: 6px; padding: 8px 10px; border: 1px solid var(--ui-border); border-radius: 8px; background: #faf9f8; }
+    .studio :global(.difficulty-stars-row) { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .studio :global(.difficulty-stars) { display: inline-flex; align-items: center; gap: 2px; }
+    .studio :global(.difficulty-star-btn) { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #c7c2bc; cursor: pointer; transition: color 0.12s ease, transform 0.12s ease, background-color 0.12s ease; }
+    .studio :global(.difficulty-star-btn:hover) { background: var(--ui-primary-soft); color: var(--ui-primary); transform: scale(1.08); }
+    .studio :global(.difficulty-star-btn.filled) { color: #f59e0b; }
+    .studio :global(.difficulty-meta-actions) { display: inline-flex; align-items: center; gap: 6px; }
+    .studio :global(.difficulty-auto-btn) { height: 24px; padding: 0 7px; font-size: 11px; color: #78716c; }
+    .studio :global(.studio-presets) { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .studio :global(.studio-preset-pill) { gap: 6px; height: auto; min-height: 32px; padding: 5px 10px; font-size: 12px; font-weight: 500; border-radius: 999px; box-shadow: none; }
+    .studio :global(.studio-preset-pill.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.studio-preset-dot) { width: 11px; height: 11px; flex-shrink: 0; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.14); }
+    .studio :global(.style-mode-toggle) { width: 100%; margin: 8px 0 6px; }
+    .studio :global(.style-mode-toggle > *) { flex: 1; }
+    .studio :global(.ink-mode-options) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+    .studio :global(.hud-extra-controls) { display: grid; gap: 6px; margin-top: 8px; }
+    .studio :global(.overlay-frame-note) { margin: 0 0 12px; }
+    .studio :global(.overlay-panel) { display: grid; gap: 6px; }
+    .studio :global(.overlay-presets) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 6px; }
+    .studio :global(.overlay-preset-card) { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; height: auto; padding: 10px; text-align: left; white-space: normal; border-radius: 8px; box-shadow: none; }
+    .studio :global(.overlay-preset-card.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.overlay-preset-card strong) { font-size: 13px; font-weight: 600; line-height: 1.3; }
+    .studio :global(.overlay-preset-card small) { font-size: 11px; font-weight: 400; color: #78716c; line-height: 1.35; }
+    .studio :global(.overlay-photo-cta) { margin-top: 2px; }
+    .studio :global(.overlay-palette-grid) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 6px 0 4px; }
+    .studio :global(.overlay-palette-card) { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; height: auto; padding: 8px 9px 7px; background: white; border: 1px solid var(--ui-border); border-radius: 8px; box-shadow: none; }
+    .studio :global(.overlay-palette-card:hover) { background: var(--ui-primary-soft); border-color: var(--ui-primary); }
+    .studio :global(.overlay-palette-card.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.overlay-palette-bar) { display: block; width: 100%; height: 9px; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+    .studio :global(.overlay-palette-name) { font-size: 11px; font-weight: 500; line-height: 1.2; text-align: center; color: #44403c; }
+    .studio :global(.overlay-palette-card.chosen .overlay-palette-name) { color: var(--ui-primary-text); font-weight: 600; }
+    .studio :global(.overlay-sub-label) { margin-top: 10px; }
+    .studio :global(.overlay-reset-row) { display: flex; justify-content: flex-end; margin-top: 4px; }
+    .studio :global(.overlay-reset-row button) { gap: 5px; color: #78716c; }
+    .studio :global(.overlay-manual-note) { margin: 6px 0 10px; }
+    .studio :global(.overlay-stats-header) { margin-top: 2px; }
+    .studio :global(.overlay-stats-chips) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 4px; }
+    .studio :global(.overlay-stat-chip) { min-width: 0; height: auto; min-height: 34px; padding: 6px 8px; font-size: 12px; font-weight: 500; border-radius: 7px; box-shadow: none; }
+    .studio :global(.overlay-stat-chip.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.overlay-manual-inputs) { gap: 8px; }
     .studio :global(.theme-options) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding: 2px 4px 4px 1px; }
     .studio :global(.theme-option) { position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: start; gap: 0; width: 100%; height: auto; padding: 4px; overflow: hidden; white-space: normal; background: white; border: 1px solid var(--ui-border); border-radius: 7px; box-shadow: none; }
     .studio :global(.theme-option:hover) { background: var(--ui-primary-soft); border-color: var(--ui-primary); }
@@ -1205,6 +2310,14 @@
     .studio :global(.toggle-row) { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding-block: 5px; }
     .studio :global(.copy-fields + .toggle-row) { margin-top: 14px; }
     .studio :global(.toggle-row label) { flex: 1; cursor: pointer; line-height: 1.5; }
+    .studio :global(.map-landmarks-switch) { min-width: 44px; min-height: 44px; justify-content: flex-end; }
+    .studio :global(.map-landmark-categories) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+    .studio :global(.map-landmark-category) { min-height: 44px; height: auto; padding: 7px 6px; font-size: 12px; line-height: 1.3; white-space: normal; text-align: center; }
+    .studio :global(.map-landmark-category[aria-pressed='true']) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); }
+    .studio :global(.map-landmark-color-row) { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .studio :global(.map-landmark-color-row label) { flex: 1; line-height: 1.4; }
+    .studio :global(.map-landmark-color-input) { width: 44px; height: 44px; flex-shrink: 0; padding: 5px; cursor: pointer; }
+    .studio :global(.map-landmark-color-reset) { min-height: 44px; height: auto; }
     .studio :global(.map-style-options), .studio :global(.finish-options) { display: flex; gap: 8px; margin: 8px 0 4px; }
     .studio :global(.map-style-button), .studio :global(.finish-button) { min-width: 0; flex: 1; height: auto; min-height: 36px; padding-inline: 8px; font-size: 12px; white-space: normal; }
     .studio :global(.finish-options) { margin-top: 12px; }
@@ -1243,6 +2356,7 @@
     .studio :global(.export-area) { padding: 18px 24px 16px; border-top: 1px solid var(--ui-border); background: #fffffffa; z-index: 10; }
     .studio :global(.export-buttons) { display: flex; flex-direction: column; gap: 8px; }
     .studio :global(.export-button) { width: 100%; height: auto; min-height: 48px; gap: 10px; font-size: 14px; font-weight: 500; border-radius: 9px; box-shadow: 0 4px 10px var(--ui-primary-shadow); }
+    .studio :global(.export-psd-button) { min-height: 40px; font-size: 13px; box-shadow: none; }
     .studio :global(.contour-status button), .studio :global(.preview-error button) { color: var(--ui-primary-text); }
     .studio :global(.export-message) { margin: 8px 0 0; text-align: center; font-size: 12px; color: #577545; }
     .studio :global(.export-message.error) { color: #b45a40; }
@@ -1316,6 +2430,7 @@
         .studio :global(.mobile-settings-sheet .editor-content) { padding: 22px 24px 18px; }
         .studio :global(.mobile-settings-sheet .section-trigger) { display: none; }
         .studio :global(.mobile-settings-sheet .step) { display: none; }
+        .studio :global(.mobile-settings-sheet .editor-section + .editor-section) { padding-top: 18px; }
         .studio :global(.mobile-settings-sheet .editor-section:last-child) { border-bottom: 0; }
         .studio :global(.mobile-settings-sheet .section-content) { padding-bottom: 20px; }
         .studio :global(.mobile-settings-sheet .theme-preview) { height: 62px; }

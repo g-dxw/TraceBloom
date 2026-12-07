@@ -1,7 +1,8 @@
 import { bytesOf, MiniappBlob, MiniappDOMException, MiniappHeaders, MiniappResponse } from './primitives';
+import { FRAME_DISPLAY_FONT_FAMILY, FRAME_DISPLAY_FONT_FILE } from '../../../src/lib/route-frame/display-font';
 
 export interface MiniappFileSystem {
-    readFile(options: { filePath: string; success: (result: { data: string | ArrayBuffer }) => void; fail: (error: unknown) => void }): void;
+    readFile(options: { filePath: string; encoding?: 'base64'; success: (result: { data: string | ArrayBuffer }) => void; fail: (error: unknown) => void }): void;
     writeFileSync(filePath: string, data: string | ArrayBuffer, encoding?: 'base64'): void;
     unlink?(options: { filePath: string; success?: () => void; fail?: () => void }): void;
     unlinkSync?(filePath: string): void;
@@ -23,6 +24,11 @@ export interface MiniappWxApi {
     env: { USER_DATA_PATH: string };
     getFileSystemManager(): MiniappFileSystem;
     createOffscreenCanvas(options: { type: '2d'; width: number; height: number }): MiniappCanvas;
+    loadFontFace?(options: {
+        family: string; source: string; global: boolean; scopes: string[];
+        desc: { weight: string; style: string };
+        success: () => void; fail: () => void;
+    }): void;
     request(options: {
         url: string; method: 'GET' | 'HEAD'; responseType: 'arraybuffer'; dataType: string;
         timeout: number; header: Record<string, string>;
@@ -31,7 +37,7 @@ export interface MiniappWxApi {
     }): { abort(): void };
 }
 
-let runtime: { wx: MiniappWxApi; apiBase: string; imageCanvas?: MiniappCanvas } | undefined;
+let runtime: { wx: MiniappWxApi; apiBase: string; imageCanvas?: MiniappCanvas; fontPromise?: Promise<void> } | undefined;
 let temporarySequence = 0;
 const blobFiles = new Set<string>();
 const patchedContexts = new WeakSet<object>();
@@ -45,6 +51,55 @@ export function configureMiniappRuntime(wxApi: MiniappWxApi, options: { apiBase:
 export function getMiniappRuntime() {
     if (!runtime) throw new Error('MINIAPP_RUNTIME_NOT_CONFIGURED');
     return runtime;
+}
+
+/** A bundled font keeps exported numerals identical to H5 without a network dependency. */
+export async function loadMiniappDisplayFont(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const state = getMiniappRuntime();
+    const loadFontFace = state.wx.loadFontFace;
+    if (!loadFontFace) return;
+    state.fontPromise ??= new Promise<void>(resolve => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            resolve();
+        };
+        // Unsupported native font implementations must never hold the preview open.
+        const timeout = setTimeout(finish, 1500);
+        try {
+            state.wx.getFileSystemManager().readFile({
+                filePath: `assets/fonts/${FRAME_DISPLAY_FONT_FILE}`, encoding: 'base64',
+                success: ({ data }) => {
+                    if (settled) return;
+                    if (typeof data !== 'string' || !/^[a-z0-9+/=\r\n]+$/i.test(data)) { finish(); return; }
+                    try {
+                        loadFontFace.call(state.wx, {
+                            family: FRAME_DISPLAY_FONT_FAMILY, source: `url("data:font/ttf;base64,${data}")`,
+                            scopes: ['native', 'webview'], global: true,
+                            desc: { weight: '100 900', style: 'normal' }, success: finish, fail: finish,
+                        });
+                    } catch { finish(); }
+                },
+                fail: finish,
+            });
+        } catch { finish(); }
+    });
+    if (!signal) { await state.fontPromise; return; }
+    await new Promise<void>((resolve, reject) => {
+        const abort = () => {
+            signal.removeEventListener('abort', abort);
+            reject(signal.reason ?? new MiniappDOMException('Aborted', 'AbortError'));
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) { abort(); return; }
+        state.fontPromise!.then(() => {
+            signal.removeEventListener('abort', abort);
+            if (signal.aborted) abort(); else resolve();
+        });
+    });
 }
 
 /** Track bytes never pass through request: only fixed map resources are networked. */

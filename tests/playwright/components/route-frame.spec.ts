@@ -324,7 +324,7 @@ async function closeMobileSettings(page: Page) {
     }
 }
 
-async function openMobileTool(page: Page, tool: "source" | "style" | "layers" | "settings") {
+async function openMobileTool(page: Page, tool: "source" | "style" | "layers" | "typography" | "settings") {
     await closeMobileSettings(page);
     const trigger = page.getByTestId(`mobile-tool-${tool}`);
     await trigger.click();
@@ -663,10 +663,12 @@ test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the 
     // The same point in the poster remains beneath the wheel pointer.
     expect(Math.abs(enlarged.x + enlarged.width * 0.4 - anchor.x)).toBeLessThan(3);
     expect(Math.abs(enlarged.y + enlarged.height * 0.45 - anchor.y)).toBeLessThan(3);
-    const centre = { x: viewportBox.x + viewportBox.width / 2, y: viewportBox.y + viewportBox.height / 2 };
-    await page.mouse.move(centre.x, centre.y);
+    // The centre can be occupied by a draggable waypoint label.
+    const stagePosition = { x: viewportBox.width * 0.24, y: viewportBox.height * 0.45 };
+    const dragStart = { x: viewportBox.x + stagePosition.x, y: viewportBox.y + stagePosition.y };
+    await page.mouse.move(dragStart.x, dragStart.y);
     await page.mouse.down();
-    await page.mouse.move(centre.x + 42, centre.y + 28, { steps: 6 });
+    await page.mouse.move(dragStart.x + 42, dragStart.y + 28, { steps: 6 });
     await page.mouse.up();
     const panned = (await image.boundingBox())!;
     expect(panned.x - enlarged.x).toBeCloseTo(42, 0);
@@ -689,10 +691,10 @@ test("keeps the desktop canvas free of toolbars and zooms, pans, and resets the 
     await page.keyboard.press("+");
     await page.keyboard.press("Escape");
     await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
-    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.move(dragStart.x, dragStart.y);
     await page.mouse.wheel(0, -700);
     await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
-    await viewport.dblclick({ position: { x: viewportBox.width / 2, y: viewportBox.height / 2 } });
+    await viewport.dblclick({ position: stagePosition });
     await expect.poll(() => posterViewportTransform(page)).toEqual({ zoom: 1, panX: 0, panY: 0 });
     await page.mouse.wheel(0, -700);
     await expect.poll(async () => (await posterViewportTransform(page)).zoom).toBeGreaterThan(1.5);
@@ -1273,6 +1275,9 @@ test("composites a full-bleed local photo in all themes and preserves it between
         if (!["GET", "HEAD"].includes(request.method())) writes.push(request.url());
     });
     await openStudio(page);
+    await setSwitch(page, "map-toggle", false);
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-map-status", "off");
+    await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-ready", "true");
     const localPhoto = await page.evaluate(() => {
         const canvas = document.createElement("canvas");
         canvas.width = 420;
@@ -1391,6 +1396,7 @@ test("composites a full-bleed local photo in all themes and preserves it between
     await page.getByTestId("theme-midnight").click();
     await page.getByTestId("remove-photo").click();
     await expect(page.getByTestId("remove-photo")).toBeHidden();
+    await setSwitch(page, "map-toggle", true);
     await expect(page.getByTestId("route-frame-studio")).toHaveAttribute("data-map-status", "ready", { timeout: 60_000 });
     await expect(page.getByTestId("export-poster")).toBeEnabled();
     const poster = await pngDimensions(page, "export-poster");
@@ -1869,7 +1875,7 @@ test("keeps the editor usable at mobile width without horizontal overflow", asyn
     expect(modeBox!.x + modeBox!.width).toBeLessThanOrEqual(languageBox!.x);
     await expect(page.getByTestId("frame-title")).toHaveCount(0);
     await expect(page.getByTestId("mobile-tools")).toBeVisible();
-    for (const tool of ["source", "style", "layers", "settings"]) {
+    for (const tool of ["source", "style", "layers", "typography", "settings"]) {
         const button = page.getByTestId(`mobile-tool-${tool}`);
         await expect(button).toHaveAccessibleName(/\S/);
         const box = await button.boundingBox();
@@ -1883,18 +1889,18 @@ test("keeps the editor usable at mobile width without horizontal overflow", asyn
     await page.screenshot({ path: "outputs/migration-20261203/mobile.png" });
     await openMobileTool(page, "source");
     await expect(page.getByTestId("track-summary")).toContainText("8.27");
+    await openMobileTool(page, "typography");
     await page.getByTestId("frame-title").scrollIntoViewIfNeeded();
     await expect(page.getByTestId("frame-title")).toBeVisible();
     expect(await page.getByTestId("frame-title").evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
     await page.getByTestId("frame-title").fill("我的山野纪念");
-    await openMobileTool(page, "style");
+    await openMobileTool(page, "layers");
     await expect(page.getByTestId("frame-title")).toHaveCount(0);
     await page.getByTestId("theme-midnight").click();
-    await openMobileTool(page, "source");
-    await expect(page.getByTestId("frame-title")).toHaveValue("我的山野纪念");
-    await openMobileTool(page, "layers");
     await expect(page.getByTestId("map-toggle")).toBeVisible();
     await expect(page.getByTestId("contour-toggle")).toBeVisible();
+    await openMobileTool(page, "typography");
+    await expect(page.getByTestId("frame-title")).toHaveValue("我的山野纪念");
     await openMobileTool(page, "settings");
     await expect(page.locator("#frame-size")).toHaveCount(0);
     await expect(page.getByTestId("poster-ratio-2x3")).toHaveAttribute("aria-checked", "true");
@@ -2138,7 +2144,7 @@ test("adjusts vector clarity in both themes and frame textures and adds real 3D 
     expect(terrainRequests).toHaveLength(terrainRequestCount);
 
     await page.setViewportSize({ width: 375, height: 812 });
-    await openMobileTool(page, "settings");
+    await openMobileTool(page, "layers");
     await page.getByTestId("terrain3d-toggle").scrollIntoViewIfNeeded();
     await expect(page.getByTestId("terrain3d-toggle")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("terrain3d-toggle")).toHaveAccessibleName(/\S/);
@@ -2310,7 +2316,7 @@ test("reports unavailable 3D terrain without a WebGL fallback, allows opt-out, a
 });
 
 for (const mobile of [false, true]) {
-    test(`shows independent terrain controls and hides the unpublished satellite entry on ${mobile ? "phones" : "desktop"}`, async ({ page }) => {
+    test(`shows independent terrain and satellite controls on ${mobile ? "phones" : "desktop"}`, async ({ page }) => {
         await page.setViewportSize(mobile ? { width: 375, height: 812 } : { width: 1440, height: 1000 });
         const terrainRequests: string[] = [];
         page.on("request", request => {
@@ -2319,7 +2325,8 @@ for (const mobile of [false, true]) {
         });
         await openStudio(page);
         if (mobile) await openMobileTool(page, "layers");
-        for (const id of ["map-style-satellite", "satellite-opacity", "satellite-source"]) await expect(page.getByTestId(id)).toHaveCount(0);
+        await expect(page.getByTestId("map-style-satellite")).toBeVisible();
+        await expect(page.getByTestId("satellite-opacity")).toHaveCount(0);
         for (const id of ["contour-toggle", "terrain-overlay-toggle"]) {
             const control = page.getByTestId(id);
             await control.scrollIntoViewIfNeeded();

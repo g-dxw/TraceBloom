@@ -1,87 +1,207 @@
-<view class="page">
-  <view class="intro">
-    <view class="brand-line"><view class="brand-mark" aria-hidden="true"></view><text class="brand-name">TraceBloom</text><text class="brand-caption">轨迹海报</text></view>
-    <text class="intro-title">把走过的路，留下来。</text>
-    <text class="intro-copy">导入一段旅程，做成属于你的海报。</text>
+<template name="themeArtwork">
+  <view class="theme-swatch">
+    <image class="theme-map" src="{{item.artwork}}" mode="aspectFill" aria-hidden="true"></image>
+    <view wx:if="{{theme === item.id}}" class="theme-check"><image src="/assets/icons/check-white.svg" aria-hidden="true"></image></view>
+  </view>
+  <view class="theme-colors" aria-hidden="true"><view wx:for="{{item.swatchColors}}" wx:for-item="color" wx:key="index" style="background: {{color}};"></view></view>
+</template>
+
+<view class="studio" style="height: {{previewAreaHeight}}px;">
+  <movable-area wx:if="{{outputMode !== 'frame'}}" class="preview-area" style="height: {{previewAreaHeight}}px;" aria-label="{{copy['route-frame-poster-preview']}}">
+    <movable-view class="poster-movable" direction="all" scale="{{true}}" scale-min="0.25" scale-max="5" scale-value="{{previewScale}}" x="{{previewX}}" y="{{previewY}}" bindchange="onPreviewChange" bindscale="onPreviewScale" bindtouchend="onPreviewTouchEnd" style="width: {{previewWidth}}px; height: {{previewHeight}}px;">
+      <image wx:if="{{posterPath}}" class="poster-image" src="{{posterPath}}" mode="aspectFit" aria-label="{{title}}"></image>
+      <view wx:else class="poster-placeholder"><text>{{copy['route-frame-importing']}}</text></view>
+    </movable-view>
+  </movable-area>
+  <view wx:else class="frame-stage" aria-label="{{copy['route-frame-preview']}}">
+    <image wx:if="{{frameError && posterPath}}" class="frame-fallback" src="{{posterPath}}" mode="aspectFit" style="left: {{previewX}}px; top: {{previewY}}px; width: {{previewWidth}}px; height: {{previewHeight}}px;" aria-label="{{copy['route-frame-poster-preview']}}"></image>
+    <canvas type="webgl" id="frame-preview-canvas" class="frame-canvas" style="top: {{frameTop}}px; width: 100%; height: {{frameHeight}}px;" hidden="{{sheetOpen || sheetClosing || themeDialogOpen || aboutOpen || purchaseOpen || blocking || !!frameError}}" disable-scroll="{{true}}" bindtouchstart="onFrameTouchStart" catchtouchmove="onFrameTouchMove" bindtouchend="onFrameTouchEnd" bindtouchcancel="onFrameTouchEnd" aria-label="{{copy['route-frame-preview']}}"></canvas>
   </view>
 
-  <view class="import-card">
-    <button class="primary-button import-button" hover-class="button-pressed" bindtap="onImportTrack" disabled="{{busy}}">从微信文件导入轨迹</button>
-    <view class="import-help"><text>GPX / TCX / KML / KMZ · 最大 20 MB</text><button class="text-button example-button" hover-class="button-pressed" bindtap="onUseExample" disabled="{{busy}}">使用示例</button></view>
-    <text class="privacy-note">轨迹和照片在本机处理，不上传原文件。</text>
-  </view>
-
-  <view class="track-summary">
-    <view class="track-heading"><text class="track-name">{{trackName}}</text><text class="sample-badge" wx:if="{{isSample}}">示例轨迹</text><text class="sample-badge local-badge" wx:else>已导入</text></view>
-    <view class="track-metrics"><text>{{distanceLabel}} KM</text><text>爬升 {{ascentLabel}} M</text><text>运动 {{durationLabel}}</text></view>
-    <text class="track-details">{{trackDetails}}</text>
-  </view>
-
-  <view class="preview-section">
-    <view class="section-heading"><text class="section-title">海报预览</text><text class="small-label">2:3 · 1200 × 1800</text></view>
-    <view class="preview-shell">
-      <movable-area class="preview-area" style="height: {{previewAreaHeight}}px;">
-        <movable-view class="poster-movable" direction="all" scale="{{true}}" scale-min="0.65" scale-max="3" scale-value="{{previewScale}}" x="{{previewX}}" y="{{previewY}}" style="width: {{previewWidth}}px; height: {{previewHeight}}px;">
-          <image wx:if="{{posterPath}}" class="poster-image" src="{{posterPath}}" mode="aspectFit" aria-label="{{title}}的轨迹海报预览"></image>
-          <view wx:else class="poster-placeholder"><text>准备你的海报</text></view>
-        </movable-view>
-      </movable-area>
-      <view wx:if="{{busy}}" class="loading-overlay" aria-role="status" aria-live="polite">
-        <view class="loading-card"><view class="spinner" aria-hidden="true"></view><text class="loading-title">{{statusText}}</text><text class="loading-detail">{{busyKind === 'save' ? '正在保存原尺寸 PNG' : '首次加载地图或地形可能需要一点时间'}}</text><button wx:if="{{busyKind !== 'save'}}" class="secondary-button cancel-button" hover-class="button-pressed" bindtap="onCancel">取消</button></view>
-      </view>
+  <view class="canvas-header" style="top: {{headerTop}}px; max-width: {{headerWidth}}px;">
+    <view class="mode-pill" aria-role="tablist" aria-label="{{copy['route-frame-output-mode']}}">
+      <button class="mode-button {{outputMode !== 'frame' ? 'mode-active' : ''}}" data-id="poster" bindtap="onChangeOutputMode" disabled="{{blocking}}" hover-class="button-pressed" aria-role="tab" aria-selected="{{outputMode !== 'frame'}}"><image src="/assets/icons/image{{outputMode !== 'frame' ? '-active' : ''}}.svg" aria-hidden="true"></image><text>{{copy['route-frame-mobile-poster']}}</text></button>
+      <button class="mode-button {{outputMode === 'frame' ? 'mode-active' : ''}}" data-id="frame" bindtap="onChangeOutputMode" disabled="{{blocking}}" hover-class="button-pressed" aria-role="tab" aria-selected="{{outputMode === 'frame'}}"><image src="/assets/icons/box{{outputMode === 'frame' ? '-active' : ''}}.svg" aria-hidden="true"></image><text>{{copy['route-frame-mobile-frame']}}</text></button>
     </view>
-    <view class="preview-caption"><text>双指缩放，拖动查看；缩放不会重新加载地图。</text><button class="text-button reset-button" hover-class="button-pressed" bindtap="onResetPreview" disabled="{{busy}}">复位</button></view>
-    <view wx:if="{{dirty && !busy}}" class="update-notice"><text>文字已修改</text><button class="text-button" hover-class="button-pressed" bindtap="onUpdatePreview">更新预览</button></view>
+    <view class="header-actions">
+      <button class="language-button" hover-class="button-pressed" bindtap="onChangeLanguage" aria-label="{{copy['route-frame-language']}}">{{language === 'zh' ? 'EN' : '中文'}}</button>
+      <button class="icon-button about-button" hover-class="button-pressed" bindtap="onOpenAbout" aria-label="{{copy['route-frame-about-author']}}" aria-haspopup="dialog" aria-expanded="{{aboutOpen}}"><image src="/assets/icons/info.svg" aria-hidden="true"></image></button>
+    </view>
   </view>
 
-  <view wx:if="{{errorText}}" class="feedback-card error-card" aria-role="alert">
+  <view wx:if="{{outputMode === 'frame' && frameError && !sheetOpen && !blocking}}" class="canvas-feedback frame-error" style="top: {{headerTop + 56}}px;" aria-role="alert"><text class="feedback-copy">{{frameError}}</text><view class="feedback-actions"><button class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-preview-retry']}}</button><button class="text-button" data-id="poster" bindtap="onChangeOutputMode">{{copy['route-frame-mode-poster']}}</button></view></view>
+
+  <view wx:if="{{errorText && !sheetOpen && !blocking}}" class="canvas-feedback" style="top: {{headerTop + 56}}px;" aria-role="alert">
     <text class="feedback-title">{{errorTitle}}</text><text class="feedback-copy">{{errorText}}</text>
     <view class="feedback-actions">
-      <button wx:if="{{albumPermissionDenied}}" class="secondary-button" hover-class="button-pressed" bindtap="onAlbumSettings" disabled="{{busy}}">去开启相册权限</button>
-      <button wx:if="{{canRetryRender}}" class="secondary-button" hover-class="button-pressed" bindtap="onUpdatePreview" disabled="{{busy}}">重新加载</button>
-      <button wx:if="{{renderIncomplete}}" class="text-button" hover-class="button-pressed" bindtap="onRouteOnly" disabled="{{busy}}">只保留轨迹</button>
+      <button wx:if="{{albumPermissionDenied}}" class="secondary-button" bindtap="onAlbumSettings">{{language === 'zh' ? '开启相册权限' : 'Allow photo access'}}</button>
+      <button wx:if="{{canRetryRender}}" class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-preview-retry']}}</button>
+      <button wx:if="{{renderIncomplete}}" class="text-button" bindtap="onRouteOnly">{{language === 'zh' ? '只保留轨迹' : 'Keep the route only'}}</button>
     </view>
   </view>
 
-  <view class="editor-card">
-    <view class="section-heading"><text class="section-title">文字</text><text class="small-label">自由编辑</text></view>
-    <label class="field-label" for="poster-title">海报标题</label>
-    <input id="poster-title" class="text-input title-input" value="{{title}}" maxlength="48" placeholder="给这段旅程起个名字" bindinput="onTitleInput" bindblur="onTextCommit" bindconfirm="onTextCommit" disabled="{{busy}}" confirm-type="done" />
-    <label class="field-label subtitle-label" for="poster-subtitle">副标题</label>
-    <input id="poster-subtitle" class="text-input" value="{{subtitle}}" maxlength="120" placeholder="地点、日期，或想留下的一句话" bindinput="onSubtitleInput" bindblur="onTextCommit" bindconfirm="onTextCommit" disabled="{{busy}}" confirm-type="done" />
-    <text class="field-help">没有记录时间的轨迹，日期可自行填写。</text>
-  </view>
-
-  <view class="editor-card">
-    <view class="section-heading"><text class="section-title">配色</text><text class="small-label">{{themeName}}</text></view>
-    <view class="theme-grid">
-      <button wx:for="{{themes}}" wx:key="id" class="theme-button {{theme === item.id ? 'theme-selected' : ''}}" data-id="{{item.id}}" bindtap="onThemeChange" disabled="{{busy}}" hover-class="button-pressed" aria-label="{{item.name}}{{theme === item.id ? '，已选择' : ''}}">
-        <view class="theme-swatch" style="background: {{item.paper}};"><view class="theme-route" style="border-color: {{item.route}};"></view><view class="theme-ink" style="background: {{item.ink}};"></view><view wx:if="{{theme === item.id}}" class="theme-check" aria-hidden="true">✓</view></view><text class="theme-name">{{item.name}}</text>
+  <view class="mobile-dock" style="bottom: {{dockBottom}}px;" aria-label="{{copy['route-frame-editor']}}">
+    <view class="mobile-tool-pill">
+      <button wx:for="{{tools}}" wx:key="id" class="mobile-tool {{sheetOpen && activeTool === item.id ? 'tool-active' : ''}}" data-id="{{item.id}}" bindtap="onOpenTool" hover-class="button-pressed" disabled="{{blocking}}" aria-label="{{item.label}}" aria-haspopup="dialog" aria-expanded="{{sheetOpen && activeTool === item.id}}">
+        <image class="tool-icon" src="/assets/icons/{{item.id}}{{sheetOpen && activeTool === item.id ? '-active' : ''}}.svg" aria-hidden="true"></image>
       </button>
     </view>
+    <button wx:if="{{outputMode !== 'frame'}}" class="mobile-download" hover-class="button-pressed" bindtap="onSave" disabled="{{blocking || (!dirty && !canSave)}}" aria-label="{{busyKind === 'save' ? copy['route-frame-exporting'] : copy['route-frame-export-poster']}}">
+      <image wx:if="{{busyKind === 'save'}}" class="download-icon loading-spinner" src="/assets/icons/loader-circle-white.svg" aria-hidden="true"></image><image wx:else class="download-icon" src="/assets/icons/download-white.svg" aria-hidden="true"></image>
+    </button>
+    <button wx:else class="mobile-download" hover-class="button-pressed" bindtap="onOpenPurchase" aria-label="{{copy['route-frame-purchase-frame']}}" aria-haspopup="dialog" aria-expanded="{{purchaseOpen}}"><image class="download-icon" src="/assets/icons/shopping-bag-white.svg" aria-hidden="true"></image></button>
   </view>
 
-  <view class="editor-card">
-    <view class="section-heading"><text class="section-title">底图与地形</text><text class="small-label">按海报范围加载</text></view>
-    <view class="switch-row"><view class="switch-copy"><text class="control-label">地图底图</text><text class="field-help">{{photoPath ? '照片背景已替换地图底图' : '道路、水系与地物'}}</text></view><switch checked="{{showMap && !photoPath}}" color="#ed5a28" bindchange="onMapChange" disabled="{{busy || photoPath !== ''}}" aria-label="显示地图底图" /></view>
-    <text class="field-label terrain-label">地形叠加</text>
-    <view class="terrain-grid"><button wx:for="{{terrainModes}}" wx:key="id" class="terrain-button {{terrainMode === item.id ? 'terrain-selected' : ''}}" data-id="{{item.id}}" hover-class="button-pressed" bindtap="onTerrainChange" disabled="{{busy}}"><text class="terrain-name">{{item.name}}</text><text class="terrain-caption">{{item.caption}}</text><text class="terrain-active" wx:if="{{terrainMode === item.id}}">已选择</text></button></view>
-    <view class="switch-row stats-row"><view class="switch-copy"><text class="control-label">运动数据与海拔曲线</text><text class="field-help">保留轨迹原始统计</text></view><switch checked="{{showStats}}" color="#ed5a28" bindchange="onStatsChange" disabled="{{busy}}" aria-label="显示运动数据与海拔曲线" /></view>
+  <view wx:if="{{sheetOpen || sheetClosing}}" class="sheet-mask {{sheetClosing ? 'sheet-mask-closing' : ''}}" bindtap="onCloseTool" catchtouchmove="noop"></view>
+  <view wx:if="{{sheetOpen || sheetClosing}}" class="settings-sheet {{sheetClosing ? 'sheet-closing' : ''}}" aria-role="dialog" aria-label="{{sheetTitle}}">
+    <view class="sheet-header">
+      <text class="sheet-title">{{sheetTitle}}</text>
+      <button class="icon-button close-button" bindtap="onCloseTool" hover-class="button-pressed" aria-label="{{copy['route-frame-mobile-close']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button>
+    </view>
+    <scroll-view class="sheet-scroll" scroll-y enhanced show-scrollbar="{{false}}">
+      <view class="sheet-content">
+        <view wx:if="{{errorText}}" class="feedback-card" aria-role="alert">
+          <text class="feedback-title">{{errorTitle}}</text><text class="feedback-copy">{{errorText}}</text>
+          <view class="feedback-actions">
+            <button wx:if="{{albumPermissionDenied}}" class="secondary-button" bindtap="onAlbumSettings" disabled="{{blocking}}">{{language === 'zh' ? '开启相册权限' : 'Allow photo access'}}</button>
+            <button wx:if="{{canRetryRender}}" class="text-button" bindtap="onUpdatePreview" disabled="{{blocking}}">{{copy['route-frame-preview-retry']}}</button>
+            <button wx:if="{{renderIncomplete}}" class="text-button" bindtap="onRouteOnly" disabled="{{blocking}}">{{language === 'zh' ? '只保留轨迹' : 'Keep the route only'}}</button>
+          </view>
+        </view>
+
+        <block wx:if="{{activeTool === 'source'}}">
+          <view class="source-tabs" aria-role="tablist" aria-label="{{copy['route-frame-source-method']}}">
+            <button class="source-tab {{sourceMethod === 'upload' ? 'source-tab-active' : ''}}" data-id="upload" bindtap="onSourceMethodChange" disabled="{{blocking}}" hover-class="button-pressed" aria-role="tab" aria-selected="{{sourceMethod === 'upload'}}"><image src="/assets/icons/upload{{sourceMethod === 'upload' ? '-active' : ''}}.svg" aria-hidden="true"></image><text>{{copy['route-frame-source-upload']}}</text></button>
+            <button class="source-tab {{sourceMethod === 'link' ? 'source-tab-active' : ''}}" data-id="link" bindtap="onSourceMethodChange" disabled="{{blocking}}" hover-class="button-pressed" aria-role="tab" aria-selected="{{sourceMethod === 'link'}}"><image src="/assets/icons/link{{sourceMethod === 'link' ? '-active' : ''}}.svg" aria-hidden="true"></image><text>{{copy['route-frame-link-label']}}</text></button>
+          </view>
+          <view wx:if="{{sourceMethod === 'upload'}}" class="source-tab-content" aria-role="tabpanel">
+            <button class="dropzone" hover-class="button-pressed" bindtap="onImportTrack" disabled="{{blocking}}">
+              <view class="upload-symbol"><image src="/assets/icons/upload-active.svg" aria-hidden="true"></image></view>
+              <view class="dropzone-content"><text class="dropzone-title">{{language === 'zh' ? '点击选择轨迹文件' : 'Choose a track file'}}</text><text class="dropzone-copy">{{copy['route-frame-file-note']}}</text></view>
+            </button>
+            <text class="microcopy">{{language === 'zh' ? '从微信会话选择文件，轨迹在本机处理。' : 'Choose a file from a WeChat chat. Tracks stay on your device.'}}</text>
+          </view>
+          <view wx:else class="source-tab-content track-link-form" aria-role="tabpanel" aria-busy="{{linkImporting}}">
+            <label class="field-label link-label" for="track-link"><image src="/assets/icons/link.svg" aria-hidden="true"></image><text>{{copy['route-frame-link-label']}}</text></label>
+            <input id="track-link" class="text-input link-input" value="{{trackLink}}" maxlength="8192" placeholder="{{copy['route-frame-link-placeholder']}}" bindinput="onTrackLinkInput" bindconfirm="onImportTrackLink" disabled="{{blocking}}" confirm-type="go" cursor-spacing="24" />
+            <text class="microcopy link-help">{{language === 'zh' ? '支持两步路公开轨迹。服务器获取后，在本设备上生成作品。' : 'Import a public 2bulu route. The server retrieves it, then your device creates the poster.'}}</text>
+            <view class="track-link-actions"><button class="primary-button track-link-submit" bindtap="onImportTrackLink" hover-class="button-pressed" disabled="{{blocking || !trackLink}}"><image wx:if="{{linkImporting}}" src="/assets/icons/loader-circle-white.svg" class="link-spinner loading-spinner" aria-hidden="true"></image><text>{{linkImporting ? copy['route-frame-link-fetching'] : copy['route-frame-link-import']}}</text></button><button wx:if="{{linkImporting}}" class="secondary-button" bindtap="onCancel">{{copy['route-frame-link-cancel']}}</button></view>
+            <text wx:if="{{linkError}}" class="error-note" aria-role="alert">{{linkError}}</text><text wx:if="{{linkStatus}}" class="track-link-status" aria-role="status">{{linkStatus}}</text>
+          </view>
+          <view class="track-summary">
+            <view class="track-heading"><image class="track-mountain" src="/assets/icons/mountain.svg" aria-hidden="true"></image><text class="track-name">{{trackName}}</text></view>
+            <view class="track-meta"><text>{{trackDetails}}</text><button class="text-button sample-button" bindtap="onUseExample" disabled="{{blocking}}">{{copy['route-frame-sample']}}</button></view>
+            <view class="track-metrics"><view><text class="metric-label">{{copy['route-frame-distance']}}</text><text class="metric-value">{{distanceLabel}} <text class="metric-unit">KM</text></text></view><view><text class="metric-label">{{copy['route-frame-ascent']}}</text><text class="metric-value">{{ascentLabel}} <text class="metric-unit">M</text></text></view><view><text class="metric-label">{{copy['route-frame-duration']}}</text><text class="metric-value duration-value">{{durationLabel}}</text></view></view>
+          </view>
+          <view class="section-divider"></view>
+          <label class="field-label" for="poster-title">{{copy['route-frame-title']}}</label>
+          <input id="poster-title" class="text-input" value="{{title}}" maxlength="80" bindinput="onTitleInput" bindblur="onTextCommit" bindconfirm="onTextCommit" disabled="{{blocking}}" confirm-type="done" cursor-spacing="24" />
+          <label class="field-label subtitle-label" for="poster-subtitle">{{copy['route-frame-subtitle']}}</label>
+          <input id="poster-subtitle" class="text-input" value="{{subtitle}}" maxlength="120" bindinput="onSubtitleInput" bindblur="onTextCommit" bindconfirm="onTextCommit" disabled="{{blocking}}" confirm-type="done" cursor-spacing="24" />
+          <view class="switch-row stats-row"><text class="control-label">{{copy['route-frame-stats']}}</text><button class="switch-button {{showStats ? 'switch-checked' : ''}}" data-field="showStats" bindtap="onToggleField" disabled="{{blocking}}" aria-role="switch" aria-checked="{{showStats}}" aria-label="{{copy['route-frame-stats']}}"><view class="switch-track"><view class="switch-thumb"></view></view></button></view>
+        </block>
+
+        <block wx:elif="{{activeTool === 'style'}}">
+          <view class="section-heading"><text class="section-label">{{copy['route-frame-theme-current']}}</text><text class="current-theme">{{themeName}}</text></view>
+          <view class="theme-grid">
+            <button wx:for="{{classicThemes}}" wx:key="id" class="theme-button {{theme === item.id ? 'theme-selected' : ''}}" data-id="{{item.id}}" bindtap="onThemeChange" disabled="{{blocking}}" hover-class="button-pressed" aria-label="{{item.name}}" aria-pressed="{{theme === item.id}}"><template is="themeArtwork" data="{{item, theme}}"/><text class="theme-name">{{item.name}}</text></button>
+            <button class="theme-button {{referenceThemeSelected ? 'theme-selected' : ''}}" bindtap="onOpenThemeDialog" disabled="{{blocking}}" hover-class="button-pressed" aria-label="{{copy['route-frame-theme-other']}}" aria-haspopup="dialog" aria-expanded="{{themeDialogOpen}}">
+              <template wx:if="{{referenceThemeSelected}}" is="themeArtwork" data="{{item: selectedTheme, theme}}"/>
+              <block wx:else><view class="theme-swatch theme-other-preview"><image src="/assets/icons/swatch-book.svg" aria-hidden="true"></image></view><view class="theme-colors" aria-hidden="true"><view wx:for="{{extraThemes}}" wx:if="{{index < 4}}" wx:key="id" style="background: {{item.paper}};"></view></view></block>
+              <text class="theme-name">{{copy['route-frame-theme-other']}}</text>
+            </button>
+          </view>
+        </block>
+
+        <block wx:elif="{{activeTool === 'layers'}}">
+          <view class="switch-row"><text class="control-label">{{copy['route-frame-map']}}</text><button class="switch-button {{showMap ? 'switch-checked' : ''}}" data-field="showMap" bindtap="onToggleField" disabled="{{blocking || photoPath !== ''}}" aria-role="switch" aria-checked="{{showMap}}" aria-label="{{copy['route-frame-map']}}"><view class="switch-track"><view class="switch-thumb"></view></view></button></view>
+          <view wx:if="{{showMap}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-map-contrast']}}</text><text class="small-label">{{mapContrast}}%</text></view><slider min="0" max="100" step="5" value="{{mapContrast}}" data-field="mapContrast" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking || photoPath !== ''}}" aria-label="{{copy['route-frame-map-contrast']}}" /><view class="range-captions"><text>{{copy['route-frame-map-soft']}}</text><text>{{copy['route-frame-map-vivid']}}</text></view></view>
+          <text wx:if="{{photoPath}}" class="microcopy">{{copy['route-frame-photo-background']}}</text>
+          <view wx:if="{{mapStatusText}}" class="layer-status {{mapCanRetry ? 'layer-warning' : ''}}" aria-role="status"><text>{{mapStatusText}}</text><button wx:if="{{mapCanRetry}}" class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-map-retry']}}</button></view>
+
+          <view class="section-divider"></view>
+          <view class="switch-row"><text class="control-label">{{copy['route-frame-terrain-overlay']}}</text><button class="switch-button {{terrainMode !== 'none' ? 'switch-checked' : ''}}" data-field="showTerrainOverlay" bindtap="onToggleField" disabled="{{blocking}}" aria-role="switch" aria-checked="{{terrainMode !== 'none'}}" aria-label="{{copy['route-frame-terrain-overlay']}}"><view class="switch-track"><view class="switch-thumb"></view></view></button></view>
+          <block wx:if="{{terrainMode !== 'none'}}">
+            <view class="terrain-grid"><button wx:for="{{terrainModes}}" wx:if="{{item.id !== 'none'}}" wx:key="id" class="terrain-button {{terrainMode === item.id ? 'terrain-selected' : ''}}" data-id="{{item.id}}" hover-class="button-pressed" bindtap="onTerrainChange" disabled="{{blocking}}" aria-label="{{item.name}}" aria-pressed="{{terrainMode === item.id}}">{{item.name}}</button></view>
+            <view wx:if="{{terrainMode === 'layered'}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-terrain-layer-density']}}</text><text class="small-label">{{contourDensity}} / 5</text></view><slider min="1" max="5" step="1" value="{{contourDensity}}" data-field="contourDensity" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-terrain-layer-density']}}" /><view class="range-captions"><text>{{copy['route-frame-contour-sparse']}}</text><text>{{copy['route-frame-contour-dense']}}</text></view></view>
+            <view class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-terrain-shading']}}</text><text class="small-label">{{terrainShading === 0 ? copy['route-frame-terrain-shading-off'] : terrainShading + ' / 5'}}</text></view><slider min="0" max="5" step="1" value="{{terrainShading}}" data-field="terrainShading" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-terrain-shading']}}" /><view class="range-captions"><text>{{copy['route-frame-terrain-shading-off']}}</text><text>{{copy['route-frame-terrain-shading-strong']}}</text></view></view>
+            <text class="microcopy">{{terrainMode === 'layered' ? copy['route-frame-terrain-layered-note'] : copy['route-frame-terrain-overlay-note']}}</text>
+            <text wx:if="{{outputMode === 'frame' && showTerrain3d}}" class="microcopy">{{copy['route-frame-terrain3d-lighting']}}</text>
+            <view wx:if="{{terrainStatusText}}" class="layer-status {{terrainCanRetry ? 'layer-warning' : ''}}" aria-role="status"><text>{{terrainStatusText}}</text><button wx:if="{{terrainCanRetry}}" class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-terrain-overlay-retry']}}</button></view>
+          </block>
+
+          <view class="section-divider"></view>
+          <view class="switch-row"><text class="control-label">{{copy['route-frame-contours']}}</text><button class="switch-button {{showContours ? 'switch-checked' : ''}}" data-field="showContours" bindtap="onToggleField" disabled="{{blocking}}" aria-role="switch" aria-checked="{{showContours}}" aria-label="{{copy['route-frame-contours']}}"><view class="switch-track"><view class="switch-thumb"></view></view></button></view>
+          <view wx:if="{{showContours}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-contour-density']}}</text><text class="small-label">{{contourDensity}} / 5</text></view><slider min="1" max="5" step="1" value="{{contourDensity}}" data-field="contourDensity" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-contour-density']}}" /><view class="range-captions"><text>{{copy['route-frame-contour-sparse']}}</text><text>{{copy['route-frame-contour-dense']}}</text></view><view wx:if="{{contourStatusText}}" class="layer-status {{contourCanRetry ? 'layer-warning' : ''}}" aria-role="status"><text>{{contourStatusText}}</text><button wx:if="{{contourCanRetry}}" class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-contour-retry']}}</button></view></view>
+
+          <view class="section-divider"></view>
+          <view class="photo-controls"><button class="photo-button" hover-class="button-pressed" bindtap="onChoosePhoto" disabled="{{blocking}}"><image src="/assets/icons/image.svg" aria-hidden="true"></image><text>{{photoPath ? copy['route-frame-photo-replace'] : copy['route-frame-photo-add']}}</text></button><button wx:if="{{photoPath}}" class="icon-button photo-remove" bindtap="onRemovePhoto" disabled="{{blocking}}" aria-label="{{copy['route-frame-photo-remove']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button></view>
+          <view wx:if="{{photoPath}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-photo-saturation']}}</text><text class="small-label">{{photoSaturation}}%</text></view><slider min="0" max="120" step="5" value="{{photoSaturation}}" data-field="photoSaturation" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-photo-saturation']}}" /></view>
+          <view wx:if="{{photoPath}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-photo-opacity']}}</text><text class="small-label">{{photoOpacity}}%</text></view><slider min="0" max="100" step="5" value="{{photoOpacity}}" data-field="photoOpacity" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-photo-opacity']}}" /></view>
+          <text class="microcopy">{{language === 'zh' ? '支持 JPG / PNG / WebP，照片会在本机压缩处理。' : 'JPG / PNG / WebP. Photos are compressed on your device.'}}</text>
+          <view class="section-divider"></view>
+          <view class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-mask-opacity']}}</text><text class="small-label">{{maskOpacity}}%</text></view><slider min="0" max="100" step="5" value="{{maskOpacity}}" data-field="maskOpacity" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-mask-opacity']}}" /></view>
+        </block>
+
+        <block wx:elif="{{activeTool === 'settings'}}">
+          <block wx:if="{{outputMode !== 'frame'}}">
+          <text class="field-label">{{copy['route-frame-poster-ratio']}}</text>
+          <view class="ratio-grid"><button wx:for="{{formatPresets}}" wx:key="ratio" class="canvas-preset {{posterRatio === item.ratio ? 'ratio-selected' : ''}}" data-id="{{item.ratio}}" bindtap="onPosterRatioChange" disabled="{{blocking}}" hover-class="button-pressed" aria-label="{{item.ratio}}" aria-pressed="{{posterRatio === item.ratio}}"><view class="ratio-art"><view style="width: {{item.width > item.height ? 30 : 30 * item.width / item.height}}px; height: {{item.height > item.width ? 30 : 30 * item.height / item.width}}px;"></view></view><text class="preset-ratio">{{item.ratio}}</text><text class="preset-name">{{item.outputWidth}} × {{item.outputHeight}}</text></button></view>
+          <view class="resolution-fields">
+            <view class="resolution-field"><label class="field-label" for="output-width">{{copy['route-frame-poster-width']}}</label><input id="output-width" class="text-input" type="number" value="{{outputWidth}}" data-axis="width" bindinput="onResolutionInput" bindblur="onResolutionBlur" bindconfirm="onResolutionCommit" disabled="{{blocking}}" confirm-type="done" maxlength="5" cursor-spacing="24" /></view>
+            <text class="resolution-link">×</text>
+            <view class="resolution-field"><label class="field-label" for="output-height">{{copy['route-frame-poster-height']}}</label><input id="output-height" class="text-input" type="number" value="{{outputHeight}}" data-axis="height" bindinput="onResolutionInput" bindblur="onResolutionBlur" bindconfirm="onResolutionCommit" disabled="{{blocking}}" confirm-type="done" maxlength="5" cursor-spacing="24" /></view>
+          </view>
+          <text class="canvas-resolution">{{outputWidth}} × {{outputHeight}} px</text>
+          <text class="microcopy">{{language === 'zh' ? '宽高按所选比例联动，长边支持 600–2400 px。' : 'Dimensions follow the selected ratio. Long edge: 600–2400 px.'}}</text>
+          </block>
+          <block wx:else>
+            <text class="field-label">{{copy['route-frame-size']}}</text>
+            <view class="frame-size-options"><button wx:for="{{['A4', 'A3']}}" wx:key="*this" class="frame-size-button {{frameSize === item ? 'frame-option-selected' : ''}}" data-id="{{item}}" bindtap="onChangeFrameSize" disabled="{{blocking}}" hover-class="button-pressed" aria-pressed="{{frameSize === item}}">{{copy[item === 'A4' ? 'route-frame-size-a4' : 'route-frame-size-a3']}}</button></view>
+          </block>
+          <view class="section-divider"></view>
+          <view class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-width']}}</text><text class="small-label">{{routeWidthLabel}} mm</text></view><slider min="0.8" max="3" step="0.1" value="{{routeWidth}}" data-field="routeWidth" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-width']}}" /></view>
+          <block wx:if="{{outputMode === 'frame'}}">
+            <view class="section-divider"></view>
+            <text class="field-label">{{copy['route-frame-frame']}}</text>
+            <view class="finish-options"><button wx:for="{{['black', 'oak', 'white']}}" wx:key="*this" class="finish-button {{frameFinish === item ? 'frame-option-selected' : ''}}" data-id="{{item}}" bindtap="onChangeFrameFinish" disabled="{{blocking}}" hover-class="button-pressed" aria-pressed="{{frameFinish === item}}"><view class="finish-swatch {{item}}"></view><text>{{copy['route-frame-finish-' + item]}}</text></button></view>
+            <view class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-relief']}}</text><text class="small-label">{{relief}}×</text></view><slider min="0.5" max="2" step="0.1" value="{{relief}}" data-field="relief" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-relief']}}" /><view class="range-captions"><text>{{copy['route-frame-subtle']}}</text><text>{{copy['route-frame-bold']}}</text></view></view>
+            <view class="section-divider"></view>
+            <view class="switch-row"><text class="control-label">{{copy['route-frame-terrain3d']}}</text><button class="switch-button {{showTerrain3d ? 'switch-checked' : ''}}" bindtap="onToggleTerrain3d" disabled="{{blocking || frameError !== ''}}" aria-role="switch" aria-checked="{{showTerrain3d}}" aria-label="{{copy['route-frame-terrain3d']}}"><view class="switch-track"><view class="switch-thumb"></view></view></button></view>
+            <view wx:if="{{showTerrain3d}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-terrain3d-strength']}}</text><text class="small-label">{{terrain3dStrength}} / 5</text></view><slider min="1" max="5" step="1" value="{{terrain3dStrength}}" data-field="terrain3dStrength" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking || frameError !== ''}}" aria-label="{{copy['route-frame-terrain3d-strength']}}" /><view class="range-captions"><text>{{copy['route-frame-subtle']}}</text><text>{{copy['route-frame-bold']}}</text></view><text class="microcopy">{{copy['route-frame-terrain3d-note']}}</text><view wx:if="{{terrain3dStatusText}}" class="layer-status {{terrain3dCanRetry ? 'layer-warning' : ''}}" aria-role="status"><text>{{terrain3dStatusText}}</text><button wx:if="{{terrain3dCanRetry}}" class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-contour-retry']}}</button></view></view>
+            <view wx:if="{{frameError}}" class="layer-status layer-warning" aria-role="alert"><text>{{frameError}}</text><button class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-preview-retry']}}</button></view>
+          </block>
+          <view class="section-divider"></view>
+          <button class="reset-button" bindtap="onResetPreview" hover-class="button-pressed"><image src="/assets/icons/reset.svg" aria-hidden="true"></image><text>{{copy['route-frame-fit']}}</text></button>
+          <view wx:if="{{outputMode === 'frame'}}" class="frame-view-options" aria-label="{{copy['route-frame-preview']}}"><button wx:for="{{['front', 'perspective', 'side']}}" wx:key="*this" class="frame-view-button {{frameView === item ? 'frame-view-selected' : ''}}" data-id="{{item}}" bindtap="onChangeFrameView" disabled="{{blocking || frameError !== ''}}" hover-class="button-pressed" aria-pressed="{{frameView === item}}">{{copy['route-frame-' + item]}}</button></view>
+          <text class="microcopy">{{outputMode === 'frame' ? copy['route-frame-frame-view-help-touch'] : language === 'zh' ? '双指缩放，拖动查看，双击恢复。放大海报不会重新加载地图。' : 'Pinch to zoom, drag to move, double-tap to reset. Zooming does not reload the map.'}}</text>
+          <button wx:if="{{privacyAvailable}}" class="privacy-entry" bindtap="onOpenPrivacyContract"><text>{{language === 'zh' ? '隐私保护指引' : 'Privacy protection'}}</text><image src="/assets/icons/chevron.svg" aria-hidden="true"></image></button>
+        </block>
+      </view>
+    </scroll-view>
   </view>
 
-  <view class="editor-card photo-card">
-    <view class="section-heading"><text class="section-title">照片背景</text><text class="small-label">可选</text></view>
-    <view wx:if="{{photoPath}}" class="photo-row"><image class="photo-thumbnail" src="{{photoPath}}" mode="aspectFill" aria-label="已选择的海报背景照片"></image><view class="photo-actions"><button class="secondary-button" hover-class="button-pressed" bindtap="onChoosePhoto" disabled="{{busy}}">更换照片</button><button class="text-button" hover-class="button-pressed" bindtap="onRemovePhoto" disabled="{{busy}}">移除照片</button></view></view>
-    <button wx:else class="secondary-button photo-button" hover-class="button-pressed" bindtap="onChoosePhoto" disabled="{{busy}}">从相册选择照片</button>
-    <view wx:if="{{photoPath}}" class="photo-opacity"><view class="slider-label"><text class="control-label">照片浓度</text><text class="small-label">{{photoOpacity}}%</text></view><slider min="0" max="100" step="5" value="{{photoOpacity}}" activeColor="#ed5a28" backgroundColor="#e4e0d8" block-color="#ed5a28" block-size="24" bindchange="onPhotoOpacityChange" disabled="{{busy}}" aria-label="照片浓度" /></view>
-    <text class="field-help">选一张旅途照片，文字区域自动保留遮罩。</text>
+  <view wx:if="{{busy && !blocking}}" class="preview-loading" aria-role="status" aria-live="polite"><view class="preview-loading-content"><image class="preview-spinner loading-spinner" src="/assets/icons/loader-circle-active.svg" aria-hidden="true"></image><text>{{statusText}}</text></view></view>
+  <view wx:if="{{blocking}}" class="loading-overlay" aria-role="status" aria-live="polite"><view class="loading-card"><image class="preview-spinner loading-spinner" src="/assets/icons/loader-circle-active.svg" aria-hidden="true"></image><text class="loading-title">{{statusText}}</text><button wx:if="{{busyKind !== 'save'}}" class="text-button cancel-button" bindtap="onCancel" hover-class="button-pressed">{{copy['route-frame-link-cancel']}}</button></view></view>
+
+  <view wx:if="{{themeDialogOpen}}" class="dialog-mask" bindtap="onCloseThemeDialog" catchtouchmove="noop"></view>
+  <view wx:if="{{themeDialogOpen}}" class="theme-dialog" aria-role="dialog" aria-label="{{copy['route-frame-theme-collection-map']}}"><view class="dialog-header"><text class="dialog-title">{{copy['route-frame-theme-collection-map']}}</text><button class="icon-button" bindtap="onCloseThemeDialog" hover-class="button-pressed" aria-label="{{copy['route-frame-theme-picker-close']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button></view><scroll-view class="dialog-scroll" scroll-y enhanced show-scrollbar="{{false}}"><view class="theme-dialog-body"><view class="theme-grid"><button wx:for="{{extraThemes}}" wx:key="id" class="theme-button {{theme === item.id ? 'theme-selected' : ''}}" data-id="{{item.id}}" bindtap="onThemeChange" disabled="{{blocking}}" hover-class="button-pressed" aria-label="{{item.name}}" aria-pressed="{{theme === item.id}}"><template is="themeArtwork" data="{{item, theme}}"/><text class="theme-name">{{item.name}}</text></button></view></view></scroll-view></view>
+
+  <view wx:if="{{aboutOpen}}" class="dialog-mask" bindtap="onCloseAbout" catchtouchmove="noop"></view>
+  <view wx:if="{{aboutOpen}}" class="creator-dialog" aria-role="dialog" aria-label="{{copy['route-frame-about-title']}}"><view class="dialog-header"><text class="dialog-title">{{copy['route-frame-about-title']}}</text><button class="icon-button" bindtap="onCloseAbout" hover-class="button-pressed" aria-label="{{copy['route-frame-creator-dialog-close']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button></view><scroll-view class="dialog-scroll" scroll-y enhanced show-scrollbar="{{false}}"><view class="creator-body"><view class="author-identity"><view class="author-monogram">W</view><view><view class="author-name">{{copy['route-frame-creator-name']}} <text>/ g-dxw</text></view><text class="author-subtitle">TraceBloom · {{copy['route-frame-name']}}</text></view></view><text class="creator-description">{{copy['route-frame-about-description']}}</text><view class="creator-links"><button class="creator-link" bindtap="onCopyProject" hover-class="button-pressed"><view><text class="creator-link-name">TraceBloom</text><text class="creator-link-caption">{{language === 'zh' ? '复制开源项目链接' : 'Copy project link'}}</text></view><image src="/assets/icons/arrow-up-right.svg" aria-hidden="true"></image></button><button class="creator-link" bindtap="onCopyHomepage" hover-class="button-pressed"><view><text class="creator-link-name">cqaiclub.online</text><text class="creator-link-caption">{{language === 'zh' ? '复制作者主页链接' : 'Copy creator website'}}</text></view><image src="/assets/icons/arrow-up-right.svg" aria-hidden="true"></image></button></view></view></scroll-view></view>
+
+  <view wx:if="{{purchaseOpen}}" class="dialog-mask" bindtap="onClosePurchase" catchtouchmove="noop"></view>
+  <view wx:if="{{purchaseOpen}}" class="creator-dialog purchase-dialog" aria-role="dialog" aria-label="{{copy['route-frame-purchase-title']}}">
+    <view class="dialog-header"><text class="dialog-title">{{copy['route-frame-purchase-title']}}</text><button class="icon-button" bindtap="onClosePurchase" hover-class="button-pressed" aria-label="{{copy['route-frame-creator-dialog-close']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button></view>
+    <scroll-view class="dialog-scroll" scroll-y enhanced show-scrollbar="{{false}}"><view class="creator-body purchase-body">
+      <text class="construction-status">{{copy['route-frame-purchase-building']}}</text>
+      <text class="creator-description">{{copy['route-frame-purchase-description']}}</text>
+      <view class="contact-intro"><view class="contact-icon"><image src="/assets/icons/message-circle-active.svg" aria-hidden="true"></image></view><view class="contact-copy"><text class="contact-title">{{copy['route-frame-purchase-contact-title']}}</text><text class="contact-note">{{copy['route-frame-purchase-contact-note']}}</text></view></view>
+      <image class="contact-qr" src="/assets/creator/wechat-contact-qr.png" mode="widthFix" bindtap="onPreviewContact" show-menu-by-longpress aria-label="{{copy['route-frame-purchase-contact-alt']}}"></image>
+      <text class="qr-caption">{{copy['route-frame-purchase-contact-caption']}}</text>
+    </view></scroll-view>
   </view>
 
-  <view class="footer-note"><text>TraceBloom · 把旅程留在一张海报里</text><button wx:if="{{privacyAvailable}}" class="text-button" hover-class="button-pressed" bindtap="onOpenPrivacyContract">隐私保护指引</button></view>
-
-  <view class="save-bar"><view class="save-meta"><text class="save-format">高清 PNG</text><text class="save-size">1200 × 1800 · 2:3</text></view><button class="primary-button save-button" hover-class="button-pressed" bindtap="onSave" disabled="{{busy || (!dirty && !canSave)}}" loading="{{busyKind === 'save'}}">{{dirty ? '生成并保存海报' : '保存到相册'}}</button></view>
-
-  <canvas type="2d" id="poster-export-canvas" class="export-canvas" style="width: 1200px; height: 1800px;" aria-hidden="true"></canvas>
-
-  <view wx:if="{{privacyVisible}}" class="privacy-mask" catchtouchmove="noop"><view class="privacy-dialog" aria-role="dialog" aria-label="隐私保护指引"><text class="privacy-title">先了解一下你的隐私</text><text class="privacy-copy">导入的轨迹和照片只在本机处理；制作海报时，会按轨迹范围请求地图与地形。保存图片时，需要你允许写入相册。</text><text class="privacy-copy">请阅读并同意隐私保护指引后继续。</text><button class="privacy-link text-button" hover-class="button-pressed" bindtap="onOpenPrivacyContract">{{privacyContractName}}</button><button id="agree-privacy" class="primary-button" hover-class="button-pressed" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onAgreePrivacyAuthorization">同意并继续</button><button class="text-button privacy-decline" hover-class="button-pressed" bindtap="onDeclinePrivacyAuthorization">暂不同意</button></view></view>
+  <canvas type="2d" id="poster-export-canvas" class="export-canvas" style="width: 1px; height: 1px;" aria-hidden="true"></canvas>
+  <view wx:if="{{privacyVisible}}" class="privacy-mask" catchtouchmove="noop"><view class="privacy-dialog" aria-role="dialog" aria-label="隐私保护指引"><text class="privacy-title">先了解一下你的隐私</text><text class="privacy-copy">导入的轨迹和照片只在本机处理；制作海报时，会按轨迹范围请求地图与地形。保存图片时，需要你允许写入相册。</text><text class="privacy-copy">请阅读并同意隐私保护指引后继续。</text><button class="privacy-link text-button" bindtap="onOpenPrivacyContract">{{privacyContractName}}</button><button id="agree-privacy" class="primary-button" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onAgreePrivacyAuthorization">同意并继续</button><button class="text-button privacy-decline" bindtap="onDeclinePrivacyAuthorization">暂不同意</button></view></view>
 </view>

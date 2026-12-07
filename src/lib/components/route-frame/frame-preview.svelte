@@ -78,10 +78,13 @@
             composition: design.composition,
             finish: design.finish, size: design.size, relief: design.relief,
             routeWidth: design.routeWidth, showStats: design.showStats,
+            showDifficulty: design.showDifficulty,
+            difficultyLevel: design.difficultyLevel,
+            visibleStats: design.visibleStats ? [...design.visibleStats] : undefined,
             showMap: design.showMap, photoDataUrl: design.photoDataUrl,
             photoSaturation: design.photoSaturation, photoOpacity: design.photoOpacity,
             maskOpacity: design.maskOpacity,
-            mapStyle: design.mapStyle, satelliteOpacity: design.satelliteOpacity,
+            mapStyle: design.mapStyle, mapOpacity: design.mapOpacity, satelliteOpacity: design.satelliteOpacity,
             mapContrast: design.mapContrast,
             showContours: design.showContours, contourDensity: design.contourDensity,
             showTerrainOverlay: design.showTerrainOverlay,
@@ -407,7 +410,7 @@
         abortController = controller;
         loading = true;
         onready?.(false);
-        currentMapStatus = nextDesign.showMap && !nextDesign.photoDataUrl ? 'loading' : 'off';
+        currentMapStatus = nextDesign.showMap ? 'loading' : 'off';
         onmapstatus?.(currentMapStatus);
         currentContourStatus = nextDesign.showContours ? 'loading' : 'off';
         oncontourstatus?.(currentContourStatus);
@@ -749,7 +752,7 @@
     }
 
     export async function exportImage(): Promise<void> {
-        if (design.showMap && !design.photoDataUrl && currentMapStatus !== 'ready') {
+        if (design.showMap && currentMapStatus !== 'ready') {
             throw new Error('FRAME_MAP_UNAVAILABLE');
         }
         if (design.showTerrain3d && currentTerrainStatus !== 'ready' && currentTerrainStatus !== 'empty') {
