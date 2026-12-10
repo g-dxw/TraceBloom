@@ -7,7 +7,7 @@ import { frameDistanceMeters, getFrameLayout, getPosterLayout } from './track';
 import { FRAME_POSTER_DEFAULT_LONG_EDGE, getFramePosterDimensions, getFramePosterPixelDimensions, type FramePosterLayoutMetadata } from './canvas';
 import { getFrameTheme } from './themes';
 import { FRAME_DISPLAY_FONT_FAMILY, FRAME_DISPLAY_FONT_FILE } from './display-font';
-import { buildFrameStatCatalog, getOverlayHudLayoutMetrics, getOverlayRouteLayout, normalizeFrameVisibleStats, resolvePosterAppearance, type ResolvedOverlayOptions } from './overlay';
+import { buildFrameStatCatalog, getOverlayHudLayoutMetrics, getOverlayRouteLayout, normalizeFrameVisibleStats, resolvePosterAppearance, type OverlayStatItem, type ResolvedOverlayOptions } from './overlay';
 import { drawOutdoorOverlayRoute } from './route-overlay';
 import { drawDifficultyStarBadge, drawOutdoorOverlayHud, drawOutdoorOverlayScrim, resolveEditorialTypographyPalette, resolveOutdoorOverlayLightInk } from './overlay-hud';
 import { drawRouteWaypoints, getAllWaypointScreenGeometries, getBuiltinWaypointDefaultName } from './waypoints';
@@ -162,16 +162,51 @@ function photoLayerOpacity(design: FrameDesign): number {
     return Math.min(100, Math.max(0, Number.isFinite(opacity) ? opacity : 50)) / 100;
 }
 
+/** Compute the cover-fit draw rectangle for a background photo with bounded pan offsets (-1..1). */
+export function computePhotoCoverRect(
+    photoWidth: number,
+    photoHeight: number,
+    layoutWidth: number,
+    layoutHeight: number,
+    offsetX = 0,
+    offsetY = 0,
+): { x: number; y: number; width: number; height: number; overflowX: number; overflowY: number } {
+    const safeW = Math.max(1, photoWidth);
+    const safeH = Math.max(1, photoHeight);
+    const zoom = Math.max(layoutWidth / safeW, layoutHeight / safeH);
+    const width = safeW * zoom;
+    const height = safeH * zoom;
+    const overflowX = Math.max(0, width - layoutWidth);
+    const overflowY = Math.max(0, height - layoutHeight);
+    const clampedX = Math.min(1, Math.max(-1, Number.isFinite(offsetX) ? offsetX : 0));
+    const clampedY = Math.min(1, Math.max(-1, Number.isFinite(offsetY) ? offsetY : 0));
+    return {
+        x: (layoutWidth - width) / 2 + (clampedX * overflowX) / 2,
+        y: (layoutHeight - height) / 2 + (clampedY * overflowY) / 2,
+        width,
+        height,
+        overflowX,
+        overflowY,
+    };
+}
+
 async function drawPhotoBackground(context: CanvasRenderingContext2D, layout: FrameLayout, design: FrameDesign, palette: FramePalette, signal?: AbortSignal, ignoreOpacity = false): Promise<void> {
     if (!design.photoDataUrl) return;
     const photo = await loadPhoto(design.photoDataUrl, signal);
     throwIfAborted(signal);
     const adjusted = adjustPhotoSaturation(photo, design.photoSaturation);
     throwIfAborted(signal);
-    const zoom = Math.max(layout.width / adjusted.width, layout.height / adjusted.height);
+    const rect = computePhotoCoverRect(
+        adjusted.width,
+        adjusted.height,
+        layout.width,
+        layout.height,
+        design.photoOffsetX,
+        design.photoOffsetY,
+    );
     context.save();
     context.globalAlpha = ignoreOpacity ? 1 : photoLayerOpacity(design);
-    context.drawImage(adjusted, (layout.width - adjusted.width * zoom) / 2, (layout.height - adjusted.height * zoom) / 2, adjusted.width * zoom, adjusted.height * zoom);
+    context.drawImage(adjusted, rect.x, rect.y, rect.width, rect.height);
     context.restore();
 }
 
@@ -471,7 +506,18 @@ function drawTextBackground(context: CanvasRenderingContext2D, layout: FrameLayo
     }
 }
 
-function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, palette: FramePalette, scale: number, composition: FrameComposition, poster?: FramePosterLayoutMetadata, language?: 'zh' | 'en', textEffect?: EditorialTextEffect): void {
+function drawElevation(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    palette: FramePalette,
+    scale: number,
+    composition: FrameComposition,
+    poster?: FramePosterLayoutMetadata,
+    language?: 'zh' | 'en',
+    textEffect?: EditorialTextEffect,
+    includeCurve = true,
+    curveProgress = 1,
+): void {
     const labels = getFrameTypographyLabels(language);
     const labelFont = language === 'zh' ? SYSTEM_FONT : DISPLAY_FONT;
     const ridge = composition === 'ridge';
@@ -481,7 +527,7 @@ function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, pal
     const height = poster?.elevation.height ?? (ridge ? 24 : composition === 'summit' ? 16 : 18) * scale;
     const labelY = poster?.elevationLabelY ?? 216 * scale;
     const colour = palette.elevation;
-    if (composition === 'classic') {
+    if (composition === 'classic' && (includeCurve || curveProgress === 1)) {
         context.textAlign = 'left';
         context.fillStyle = palette.muted;
         fittedText(context, labels.elevation, x, labelY, width / 2, 4 * scale, labelFont, 0.6 * scale, 700, textEffect);
@@ -494,6 +540,19 @@ function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, pal
         context.beginPath(); context.moveTo(x, top + height); context.lineTo(x + width, top + height);
         context.strokeStyle = palette.grid; context.lineWidth = 0.2 * scale; context.stroke();
         return;
+    }
+    if (!includeCurve) {
+        context.beginPath(); context.moveTo(x, top + height); context.lineTo(x + width, top + height);
+        context.strokeStyle = palette.grid; context.lineWidth = 0.2 * scale; context.stroke();
+        return;
+    }
+    const clampedProgress = Math.min(1, Math.max(0, curveProgress));
+    if (clampedProgress <= 0.001) return;
+    context.save();
+    if (clampedProgress < 1) {
+        context.beginPath();
+        context.rect(x - 1 * scale, top - 2 * scale, width * clampedProgress + 2 * scale, height + 4 * scale);
+        context.clip();
     }
     let displayMinimum = Infinity, displayMaximum = -Infinity;
     for (const sample of profile) { displayMinimum = Math.min(displayMinimum, sample.elevation); displayMaximum = Math.max(displayMaximum, sample.elevation); }
@@ -526,6 +585,36 @@ function drawElevation(context: CanvasRenderingContext2D, track: FrameTrack, pal
         for (const sample of run.slice(1)) { const p = point(sample); context.lineTo(p.x, p.y); }
         context.strokeStyle = colour; context.lineWidth = 0.4 * scale; context.lineJoin = 'round'; context.stroke();
     }
+    context.restore();
+}
+
+/** Progressive elevation chart overlay used by the route animation renderer. */
+export function drawFrameElevationProgress(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    design: FrameDesign,
+    layout: FrameLayout,
+    palette: FramePalette,
+    progress: number,
+    language?: 'zh' | 'en',
+): void {
+    if (!design.showStats) return;
+    const scale = layout.poster?.scale ?? layout.width / 210;
+    const clamped = Math.min(1, Math.max(0, progress));
+    if (clamped <= 0.001) return;
+    // Draw only the elevation curve/fill clipped to [0..progress]; labels stay on the static base.
+    const composition = design.composition ?? 'classic';
+    const ridge = composition === 'ridge';
+    const x = layout.poster?.elevation.x ?? (ridge ? 0 : 14) * scale;
+    const width = layout.poster?.elevation.width ?? (ridge ? 210 : 182) * scale;
+    const top = layout.poster?.elevation.y ?? (ridge ? 222 : composition === 'summit' ? 220 : 218) * scale;
+    const height = layout.poster?.elevation.height ?? (ridge ? 24 : composition === 'summit' ? 16 : 18) * scale;
+    context.save();
+    context.beginPath();
+    context.rect(x - 1 * scale, top - 2 * scale, width * clamped + 2 * scale, height + 4 * scale);
+    context.clip();
+    drawElevation(context, track, palette, scale, composition, layout.poster, language, undefined, true, 1);
+    context.restore();
 }
 
 function drawStats(
@@ -538,11 +627,12 @@ function drawStats(
     language?: 'zh' | 'en',
     visibleStats?: readonly FrameStatId[],
     textEffect?: EditorialTextEffect,
+    catalogOverride?: Record<FrameStatId, OverlayStatItem>,
 ): void {
     const labelFont = language === 'zh' ? SYSTEM_FONT : DISPLAY_FONT;
     const selectedIds = normalizeFrameVisibleStats(visibleStats);
     if (!selectedIds.length) return;
-    const { catalog } = buildFrameStatCatalog(track, language ?? 'en', 'editorial');
+    const catalog = catalogOverride ?? buildFrameStatCatalog(track, language ?? 'en', 'editorial').catalog;
     const metrics = selectedIds.map((id) => catalog[id]);
     const hasCjk = (value: string) => /[\u3000-\u9fff]/.test(value);
     if (poster?.mode === 'split') {
@@ -720,6 +810,41 @@ function drawCredits(
     fittedText(context, 'TRACEBLOOM', layout.poster ? layout.width - margin : 196 * scale, creditY, 36 * scale, 2.8 * scale, MONO_FONT, 0.4 * scale, 400, textEffect);
 }
 
+/** Draw only the editorial stats strip with an animated/custom metric catalog (used for live-counting animation). */
+export function drawFrameStatsProgress(
+    context: CanvasRenderingContext2D,
+    track: FrameTrack,
+    design: FrameDesign,
+    layout: FrameLayout,
+    palette: FramePalette,
+    catalogOverride: Record<FrameStatId, OverlayStatItem>,
+    language: 'zh' | 'en' = 'zh',
+): void {
+    if (!design.showStats) return;
+    const scale = layout.poster?.scale ?? layout.width / 210;
+    const appearance = resolvePosterAppearance(design);
+    const editorialTextEffect: EditorialTextEffect | undefined = appearance.textEffect !== 'none' && appearance.textEffectStrength > 0
+        ? {
+            effect: appearance.textEffect,
+            strength: appearance.textEffectStrength,
+            isLightInk: isLightColor(palette.ink),
+            scale,
+        }
+        : undefined;
+    drawStats(
+        context,
+        track,
+        palette,
+        scale,
+        design.composition ?? 'classic',
+        layout.poster,
+        language,
+        design.visibleStats,
+        editorialTextEffect,
+        catalogOverride,
+    );
+}
+
 function drawTypography(
     context: CanvasRenderingContext2D,
     track: FrameTrack,
@@ -729,15 +854,24 @@ function drawTypography(
     attribution: string,
     language?: 'zh' | 'en',
     textEffect?: EditorialTextEffect,
+    includeElevationCurve = true,
+    includeStats = true,
 ): void {
     const scale = layout.poster?.scale ?? layout.width / 210;
     drawHeading(context, track, design, palette, scale, layout, textEffect);
     if (design.showDifficulty) {
-        drawDifficultyStarBadge(context, track, layout, palette, { variant: 'editorial', language, levelOverride: design.difficultyLevel });
+        drawDifficultyStarBadge(context, track, layout, palette, {
+            variant: 'editorial',
+            language,
+            levelOverride: design.difficultyLevel,
+            position: design.difficultyPosition,
+        });
     }
     if (design.showStats) {
-        drawElevation(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language, textEffect);
-        drawStats(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language, design.visibleStats, textEffect);
+        drawElevation(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language, textEffect, includeElevationCurve, 1);
+        if (includeStats) {
+            drawStats(context, track, palette, scale, design.composition ?? 'classic', layout.poster, language, design.visibleStats, textEffect);
+        }
     }
     drawCredits(context, track, layout, palette, scale, attribution, language, textEffect);
 }
@@ -751,8 +885,11 @@ function drawPosterMapLandmarks(
     categories: readonly FrameMapLandmarkCategory[],
     options: FramePosterOptions,
     hudOptions?: ResolvedOverlayOptions,
+    opacityOverride?: number,
 ): void {
     if (!candidates.length) return;
+    const opacity = opacityOverride ?? mapLayerOpacity(design, getFramePalette(design.theme));
+    if (opacity <= 0) return;
 
     const reserved: FrameLayout['mapRect'][] = [];
     const scale = Math.min(layout.width, layout.height) / 210;
@@ -801,18 +938,24 @@ function drawPosterMapLandmarks(
     const ink = customColor && /^#[0-9a-f]{6}$/i.test(customColor)
         ? customColor
         : getFrameMapLandmarkDefaultColor(getFrameTheme(design.theme).isDark);
-    drawFrameMapLandmarks(context, candidates, {
-        layout: getFrameMapLayout(layout),
-        routeLayout: layout,
-        track,
-        routeWidth: design.routeWidth,
-        includeRoute: options.includeRoute,
-        categories,
-        language: options.language,
-        ink,
-        halo: isLightColor(ink) ? '#20252B' : '#F7F5EE',
-        reserved,
-    });
+    context.save();
+    context.globalAlpha *= opacity;
+    try {
+        drawFrameMapLandmarks(context, candidates, {
+            layout: getFrameMapLayout(layout),
+            routeLayout: layout,
+            track,
+            routeWidth: design.routeWidth,
+            includeRoute: options.includeRoute,
+            categories,
+            language: options.language,
+            ink,
+            halo: isLightColor(ink) ? '#20252B' : '#F7F5EE',
+            reserved,
+        });
+    } finally {
+        context.restore();
+    }
 }
 
 export interface FrameTypographyOptions {
@@ -926,7 +1069,10 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
             });
         }
         if (options.includeTypography !== false) {
-            drawOutdoorOverlayHud(context, track, design, layout, palette, appearance.overlay, options.language, isLightInk);
+            const hudSections = options.includeStats === false
+                ? { title: true, hero: false, legend: true, stats: false, difficulty: true, watermark: true }
+                : undefined;
+            drawOutdoorOverlayHud(context, track, design, layout, palette, appearance.overlay, options.language, isLightInk, hudSections);
         }
         return canvas;
     }
@@ -983,7 +1129,20 @@ export async function renderFramePoster(track: FrameTrack, design: FrameDesign, 
             });
         }
     }
-    if (options.includeTypography !== false) drawTypography(context, track, design, layout, editorialPalette, attribution, options.language, editorialTextEffect);
+    if (options.includeTypography !== false) {
+        drawTypography(
+            context,
+            track,
+            design,
+            layout,
+            editorialPalette,
+            attribution,
+            options.language,
+            editorialTextEffect,
+            options.includeElevationCurve !== false,
+            options.includeStats !== false,
+        );
+    }
     return canvas;
 }
 
@@ -1282,10 +1441,12 @@ export async function renderFramePosterLayers(
 
     const captureMapLandmarks = async (hudOptions?: ResolvedOverlayOptions) => {
         if (!mapLandmarks.length) return;
+        const mapOpacity = mapLayerOpacity(design, palette);
+        if (mapOpacity <= 0) return;
         pushGroup('02_Map_Landmarks', [
             await captureLayer('Map_Landmarks', (ctx) => {
-                drawPosterMapLandmarks(ctx, track, design, layout, mapLandmarks, landmarkCategories, { ...options, language }, hudOptions);
-            }),
+                drawPosterMapLandmarks(ctx, track, design, layout, mapLandmarks, landmarkCategories, { ...options, language }, hudOptions, 1);
+            }, { opacity: mapOpacity }),
         ]);
     };
 
@@ -1519,6 +1680,7 @@ export async function renderFramePosterLayers(
                         variant: 'editorial',
                         language,
                         levelOverride: design.difficultyLevel,
+                        position: design.difficultyPosition,
                     });
                 }));
             }

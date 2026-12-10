@@ -61,6 +61,7 @@ function canvasFixture(realisticFont = false) {
                 return { width: realisticFont ? [...value].reduce((sum, character) => sum + size * (character >= '\u2e80' ? 1 : character === ' ' ? 0.24 : 0.47), 0) : value.length * 1.5 };
             },
             fillText: vi.fn((value: string, x: number, y: number) => { text.push({ text: value, x, y, font: context.font }); textAlphas.push(context.globalAlpha); }),
+            strokeText: vi.fn(),
             stroke: vi.fn(() => { strokeWidths.push(context.lineWidth); strokeColors.push(context.strokeStyle); strokeAlphas.push(context.globalAlpha); }),
             strokeWidths, strokeColors, strokeAlphas, drawImageAlphas, fillRectAlphas, fillRectComposites, fillAlphas, textAlphas, text, radialStops, linearStops,
         };
@@ -983,6 +984,52 @@ describe('PNG print metadata', () => {
         expect(chunks.filter((type) => type === 'pHYs')).toHaveLength(1);
         expect(chunks.indexOf('pHYs')).toBeLessThan(chunks.indexOf('IDAT'));
         expect(new Uint8Array(await again.arrayBuffer())).toEqual(bytes);
+    });
+
+    it('matches map landmark label opacity to design.mapOpacity and hides them at 0%', async () => {
+        const track = createSampleTrack();
+        const layout = getPosterLayout(track, '2:3', 'classic', false);
+        const landmarkPoint = { x: layout.mapRect.x + layout.mapRect.width * 0.2, y: layout.mapRect.y + layout.mapRect.height * 0.5 };
+        vi.mocked(drawFrameVectorMap).mockImplementation(async (_context, _layout, _theme, options) => {
+            options?.onStatus?.('loading'); options?.onStatus?.('ready');
+            return {
+                status: 'ready',
+                source: 'bundled',
+                featureCount: 10,
+                featureCounts: { land: 1, water: 1, waterway: 0, building: 6, road: 2, rail: 0 },
+                attribution: '© OpenStreetMap contributors',
+                zoom: 14,
+                tiles: 4,
+                landmarks: [{
+                    point: landmarkPoint,
+                    names: { local: '日光岩', zh: '日光岩', en: 'Sunlight Rock' },
+                    category: 'attractions',
+                    priority: 10,
+                }],
+            };
+        });
+
+        const baseLandmarkDesign: FrameDesign = {
+            ...plainDesign,
+            posterRatio: '2:3',
+            showMap: true,
+            mapStyle: 'vector',
+            showMapLandmarks: true,
+            mapLandmarkCategories: ['attractions'],
+        };
+
+        const midFixture = canvasFixture(true);
+        const midCanvas = await renderFramePoster(track, { ...baseLandmarkDesign, mapOpacity: 35 }, { language: 'zh' });
+        const midCtx = midFixture.contextFor(midCanvas);
+        const landmarkIdx = midCtx.text.findIndex((entry) => entry.text === '日光岩');
+        expect(landmarkIdx).toBeGreaterThanOrEqual(0);
+        expect(midCtx.textAlphas[landmarkIdx]).toBeCloseTo(0.35, 5);
+        expect(midCtx.globalAlpha).toBe(1);
+
+        const zeroFixture = canvasFixture(true);
+        const zeroCanvas = await renderFramePoster(track, { ...baseLandmarkDesign, mapOpacity: 0 }, { language: 'zh' });
+        const zeroCtx = zeroFixture.contextFor(zeroCanvas);
+        expect(zeroCtx.text.some((entry) => entry.text === '日光岩')).toBe(false);
     });
 
     it('rejects non-PNG data and incomplete chunks', async () => {

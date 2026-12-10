@@ -6,9 +6,10 @@ import {
     getOverlayHudLayoutMetrics,
     type OverlayElevationPaletteDefinition,
     type OverlayHudLayoutMetrics,
+    type OverlayMetrics,
     type ResolvedOverlayOptions,
 } from './overlay';
-import type { FrameDesign, FrameInkMode, FrameLayout, FramePalette, FrameTextEffect, FrameTrack } from './types';
+import type { FrameDesign, FrameDifficultyPosition, FrameInkMode, FrameLayout, FramePalette, FrameTextEffect, FrameTrack } from './types';
 
 const OVERLAY_SANS_FONT = '"PingFang SC", "Helvetica Neue", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif';
 const OVERLAY_MONO_FONT = '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
@@ -258,6 +259,15 @@ function drawStarPath(
     context.closePath();
 }
 
+function estimateOverlayTextWidth(text: string, fontSize: number, context?: CanvasRenderingContext2D): number {
+    if (context) return context.measureText(text).width;
+    let width = 0;
+    for (const ch of text) {
+        width += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? fontSize * 0.96 : fontSize * 0.56;
+    }
+    return width;
+}
+
 function getOverlayDifficultyCornerBox(layout: FrameLayout): { x: number; y: number; width: number; height: number; rightX: number; baseScale: number } {
     const baseScale = Math.min(layout.width, layout.height) / 210;
     const rightX = layout.width - 8.5 * baseScale;
@@ -267,7 +277,128 @@ function getOverlayDifficultyCornerBox(layout: FrameLayout): { x: number; y: num
     return { x: rightX - width, y, width, height, rightX, baseScale };
 }
 
-/** Crisp top-right 5-star difficulty indicator shared by editorial posters and photo overlays. */
+export interface DifficultyStarBadgeMetrics {
+    leftX: number;
+    topY: number;
+    width: number;
+    height: number;
+    starY: number;
+    captionY: number;
+    outerR: number;
+    innerR: number;
+    pitch: number;
+    scale: number;
+    level: 1 | 2 | 3 | 4 | 5;
+    caption: string;
+    bounds: { x: number; y: number; width: number; height: number };
+}
+
+/** Shared geometry for both rendering the 5-star difficulty badge and positioning its drag handle. */
+export function getDifficultyStarBadgeMetrics(
+    track: FrameTrack,
+    layout: FrameLayout,
+    options: {
+        variant: 'editorial' | 'overlay';
+        language?: 'zh' | 'en';
+        levelOverride?: 1 | 2 | 3 | 4 | 5 | null;
+        position?: FrameDifficultyPosition | null;
+        context?: CanvasRenderingContext2D;
+    },
+): DifficultyStarBadgeMetrics {
+    const language = options.language ?? 'zh';
+    const labels = getFrameTypographyLabels(language);
+    const difficulty = estimateOverlayDifficulty(track);
+    const level = (options.levelOverride && options.levelOverride >= 1 && options.levelOverride <= 5
+        ? options.levelOverride
+        : difficulty.level) as 1 | 2 | 3 | 4 | 5;
+    const levelLabel = labels.difficultyLevels[level - 1];
+    const caption = `${labels.difficulty} · ${levelLabel}`;
+
+    const isEditorial = options.variant === 'editorial';
+    const scale = isEditorial
+        ? (layout.poster?.scale ?? layout.width / 210)
+        : getOverlayDifficultyCornerBox(layout).baseScale;
+    const outerR = (isEditorial ? 2.55 : 2.9) * scale;
+    const innerR = outerR * 0.45;
+    const pitch = (isEditorial ? 6.1 : 6.7) * scale;
+    const starsWidth = outerR * 2 + 4 * pitch;
+    const captionSize = (isEditorial ? 3.5 : 3.7) * scale;
+    if (options.context) {
+        options.context.font = `${isEditorial ? 700 : 600} ${captionSize}px ${OVERLAY_SANS_FONT}`;
+    }
+    const blockWidth = Math.max(starsWidth, estimateOverlayTextWidth(caption, captionSize, options.context));
+
+    let defaultLeftX: number;
+    let defaultTopY: number;
+    let blockHeight: number;
+    let starOffsetFromTop: number;
+    let captionOffsetFromTop: number;
+
+    if (isEditorial) {
+        const margin = layout.poster?.margin ?? 14 * scale;
+        const rightX = layout.width - margin;
+        const headingY = layout.poster?.headingY ?? 36 * scale;
+        const starY = headingY - 2.6 * scale;
+        const captionY = starY - 5.2 * scale;
+        defaultLeftX = rightX - blockWidth;
+        defaultTopY = captionY - captionSize * 0.95;
+        blockHeight = (starY + outerR) - defaultTopY;
+        starOffsetFromTop = starY - defaultTopY;
+        captionOffsetFromTop = captionY - defaultTopY;
+    } else {
+        const box = getOverlayDifficultyCornerBox(layout);
+        const starY = box.y + outerR + 0.8 * scale;
+        const captionY = starY + outerR + 5.2 * scale;
+        defaultLeftX = box.rightX - blockWidth;
+        defaultTopY = box.y;
+        blockHeight = (captionY + captionSize * 0.25) - defaultTopY;
+        starOffsetFromTop = starY - defaultTopY;
+        captionOffsetFromTop = captionY - defaultTopY;
+    }
+
+    const edgePad = 3.5 * scale;
+    const maxLeftX = Math.max(edgePad, layout.width - edgePad - blockWidth);
+    const maxTopY = Math.max(edgePad, layout.height - edgePad - blockHeight);
+    const hasCustomPos = options.position != null
+        && Number.isFinite(options.position.x)
+        && Number.isFinite(options.position.y);
+    const leftX = hasCustomPos
+        ? Math.min(maxLeftX, Math.max(edgePad, options.position!.x * layout.width))
+        : defaultLeftX;
+    const topY = hasCustomPos
+        ? Math.min(maxTopY, Math.max(edgePad, options.position!.y * layout.height))
+        : defaultTopY;
+
+    const hitPadX = 2.4 * scale;
+    const hitPadY = 2.0 * scale;
+    const normX = Math.min(1, Math.max(0, (leftX - hitPadX) / Math.max(1, layout.width)));
+    const normY = Math.min(1, Math.max(0, (topY - hitPadY) / Math.max(1, layout.height)));
+    const normRight = Math.min(1, Math.max(normX, (leftX + blockWidth + hitPadX) / Math.max(1, layout.width)));
+    const normBottom = Math.min(1, Math.max(normY, (topY + blockHeight + hitPadY) / Math.max(1, layout.height)));
+
+    return {
+        leftX,
+        topY,
+        width: blockWidth,
+        height: blockHeight,
+        starY: topY + starOffsetFromTop,
+        captionY: topY + captionOffsetFromTop,
+        outerR,
+        innerR,
+        pitch,
+        scale,
+        level,
+        caption,
+        bounds: {
+            x: normX,
+            y: normY,
+            width: Math.max(0.08, normRight - normX),
+            height: Math.max(0.04, normBottom - normY),
+        },
+    };
+}
+
+/** Crisp 5-star difficulty indicator shared by editorial posters and photo overlays (draggable via position). */
 export function drawDifficultyStarBadge(
     context: CanvasRenderingContext2D,
     track: FrameTrack,
@@ -279,38 +410,25 @@ export function drawDifficultyStarBadge(
         isLightInk?: boolean;
         textEffect?: TextEffectConfig;
         levelOverride?: 1 | 2 | 3 | 4 | 5 | null;
+        position?: FrameDifficultyPosition | null;
     },
 ): void {
-    const language = options.language ?? 'zh';
-    const labels = getFrameTypographyLabels(language);
-    const difficulty = estimateOverlayDifficulty(track);
-    const level = options.levelOverride && options.levelOverride >= 1 && options.levelOverride <= 5
-        ? options.levelOverride
-        : difficulty.level;
-    const levelLabel = labels.difficultyLevels[level - 1];
-    const caption = `${labels.difficulty} · ${levelLabel}`;
-
     context.save();
     context.textAlign = 'left';
     context.textBaseline = 'alphabetic';
     context.lineJoin = 'round';
 
+    const metrics = getDifficultyStarBadgeMetrics(track, layout, {
+        variant: options.variant,
+        language: options.language,
+        levelOverride: options.levelOverride,
+        position: options.position,
+        context,
+    });
+    const { leftX, starY, captionY, outerR, innerR, pitch, scale, level, caption } = metrics;
+
     if (options.variant === 'editorial') {
-        const scale = layout.poster?.scale ?? layout.width / 210;
-        const margin = layout.poster?.margin ?? 14 * scale;
-        const rightX = layout.width - margin;
-        const headingY = layout.poster?.headingY ?? 36 * scale;
-        const outerR = 2.55 * scale;
-        const innerR = outerR * 0.45;
-        const pitch = 6.1 * scale;
-        const starsWidth = outerR * 2 + 4 * pitch;
-        const starY = headingY - 2.6 * scale;
-        const captionY = starY - 5.2 * scale;
-
         context.font = `700 ${3.5 * scale}px ${OVERLAY_SANS_FONT}`;
-        const blockWidth = Math.max(starsWidth, context.measureText(caption).width);
-        const leftX = rightX - blockWidth;
-
         context.fillStyle = palette.muted;
         context.fillText(caption, leftX, captionY);
 
@@ -335,15 +453,8 @@ export function drawDifficultyStarBadge(
         return;
     }
 
-    const box = getOverlayDifficultyCornerBox(layout);
-    const s = box.baseScale;
+    const s = scale;
     const isLight = options.isLightInk ?? false;
-    const outerR = 2.9 * s;
-    const innerR = outerR * 0.45;
-    const pitch = 6.7 * s;
-    const starsWidth = outerR * 2 + 4 * pitch;
-    const starY = box.y + outerR + 0.8 * s;
-    const captionY = starY + outerR + 5.2 * s;
     const fillGold = isLight ? '#FFD24C' : '#F5A300';
     const goldStroke = isLight ? 'rgba(10, 14, 20, 0.36)' : 'rgba(255, 255, 255, 0.65)';
     const emptyFill = isLight ? 'rgba(255, 255, 255, 0.20)' : 'rgba(26, 31, 38, 0.14)';
@@ -352,9 +463,6 @@ export function drawDifficultyStarBadge(
     const textHalo = isLight ? 'rgba(10, 14, 20, 0.44)' : 'rgba(255, 255, 255, 0.34)';
 
     context.font = `600 ${3.7 * s}px ${OVERLAY_SANS_FONT}`;
-    const blockWidth = Math.max(starsWidth, context.measureText(caption).width);
-    const leftX = box.rightX - blockWidth;
-
     for (let index = 0; index < 5; index++) {
         const filled = index < level;
         const cx = leftX + outerR + index * pitch;
@@ -660,6 +768,7 @@ export function drawOutdoorOverlayHud(
     language: 'zh' | 'en' = 'zh',
     resolvedLightInk?: boolean,
     sections?: OverlayHudSections,
+    metricsOverride?: OverlayMetrics,
 ): void {
     const drawTitleSection = sections?.title ?? true;
     const drawHeroSection = sections?.hero ?? true;
@@ -667,7 +776,9 @@ export function drawOutdoorOverlayHud(
     const drawStatsSection = sections?.stats ?? true;
     const drawDifficultySection = sections?.difficulty ?? true;
     const drawWatermarkSection = sections?.watermark ?? true;
-    const { metrics, titleText, hasTitle, hasLegend, hud } = getOverlayHudState(track, design, layout, options, language);
+    const state = getOverlayHudState(track, design, layout, options, language);
+    const { titleText, hasTitle, hasLegend, hud } = state;
+    const metrics = metricsOverride ?? state.metrics;
     const elevationPalette = getOverlayElevationPalette(options.elevationPalette);
     const ink = resolveInkColors(
         context,
@@ -795,7 +906,7 @@ export function drawOutdoorOverlayHud(
         });
     }
 
-    // Optional top-right star difficulty badge
+    // Optional star difficulty badge
     if (drawDifficultySection && design.showDifficulty) {
         drawDifficultyStarBadge(context, track, layout, palette, {
             variant: 'overlay',
@@ -803,6 +914,7 @@ export function drawOutdoorOverlayHud(
             isLightInk: ink.isLightInk,
             textEffect,
             levelOverride: design.difficultyLevel,
+            position: design.difficultyPosition,
         });
     }
 

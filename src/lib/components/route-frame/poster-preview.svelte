@@ -17,17 +17,29 @@
         alt: string;
         updating?: boolean;
         language?: 'zh' | 'en';
+        animationActive?: boolean;
+        animationCanvas?: HTMLCanvasElement | null;
         hudDragActive?: boolean;
         routeDragActive?: boolean;
+        difficultyDragActive?: boolean;
         hudBounds?: OverlayNormalizedRect;
         routeBounds?: OverlayNormalizedRect;
+        difficultyBounds?: OverlayNormalizedRect;
         routeScale?: number;
+        photoPanCapable?: boolean;
+        photoPanMode?: boolean;
+        photoPanRatioX?: number;
+        photoPanRatioY?: number;
+        photoOffsetX?: number;
+        photoOffsetY?: number;
         waypointHandles?: WaypointHandleItem[];
         waypointPickMode?: boolean;
         snapWaypointAnchor?: (normX: number, normY: number) => { x: number; y: number };
         onHudMove?: (deltaX: number, deltaY: number) => void;
         onRouteMove?: (deltaX: number, deltaY: number) => void;
         onRouteScale?: (nextScale: number) => void;
+        onDifficultyMove?: (deltaX: number, deltaY: number) => void;
+        onPhotoPan?: (nextOffsetX: number, nextOffsetY: number) => void;
         onWaypointLabelMove?: (id: string, deltaX: number, deltaY: number) => void;
         onWaypointAnchorMove?: (id: string, normX: number, normY: number) => void;
         onWaypointPick?: (normX: number, normY: number) => void;
@@ -35,9 +47,14 @@
 
     let {
         src, alt, updating = false, language = 'zh',
-        hudDragActive = false, routeDragActive = false, hudBounds, routeBounds, routeScale = 0.72,
+        animationActive = false, animationCanvas = $bindable<HTMLCanvasElement | null>(null),
+        hudDragActive = false, routeDragActive = false, difficultyDragActive = false,
+        hudBounds, routeBounds, difficultyBounds, routeScale = 0.72,
+        photoPanCapable = false, photoPanMode = false,
+        photoPanRatioX = 0, photoPanRatioY = 0,
+        photoOffsetX = 0, photoOffsetY = 0,
         waypointHandles = [], waypointPickMode = false, snapWaypointAnchor,
-        onHudMove, onRouteMove, onRouteScale,
+        onHudMove, onRouteMove, onRouteScale, onDifficultyMove, onPhotoPan,
         onWaypointLabelMove, onWaypointAnchorMove, onWaypointPick,
     }: Props = $props();
     const componentId = $props.id();
@@ -54,7 +71,7 @@
     let panX = $state(0);
     let panY = $state(0);
     let dragging = $state(false);
-    type OverlayDragKind = 'hud' | 'route' | 'route-resize' | 'waypoint-label' | 'waypoint-anchor';
+    type OverlayDragKind = 'hud' | 'route' | 'route-resize' | 'difficulty' | 'photo-pan' | 'waypoint-label' | 'waypoint-anchor';
     let overlayDrag = $state<{
         kind: OverlayDragKind;
         waypointId?: string;
@@ -65,11 +82,21 @@
         dy: number;
         startScale: number;
         previewScale: number;
+        startPhotoOffsetX?: number;
+        startPhotoOffsetY?: number;
+        previewPhotoOffsetX?: number;
+        previewPhotoOffsetY?: number;
         startAnchorX?: number;
         startAnchorY?: number;
         snappedX?: number;
         snappedY?: number;
     } | null>(null);
+    const canPanPhotoX = $derived(photoPanCapable && photoPanRatioX > 0.005);
+    const canPanPhotoY = $derived(photoPanCapable && photoPanRatioY > 0.005);
+    const directPhotoPanActive = $derived(photoPanCapable && !waypointPickMode && zoom <= 1.001);
+    const photoPanCursor = $derived(
+        canPanPhotoX && canPanPhotoY ? 'grab' : canPanPhotoX ? 'ew-resize' : canPanPhotoY ? 'ns-resize' : 'grab',
+    );
     let pickPreview = $state<{ x: number; y: number } | null>(null);
     let overlayLayer = $state<HTMLDivElement | null>(null);
     const pointers = new Map<number, { x: number; y: number }>();
@@ -203,9 +230,13 @@
     ) {
         const enabled = kind === 'hud'
             ? hudDragActive
-            : kind === 'waypoint-label' || kind === 'waypoint-anchor'
-                ? Boolean(waypoint)
-                : routeDragActive;
+            : kind === 'difficulty'
+                ? difficultyDragActive
+                : kind === 'photo-pan'
+                    ? (photoPanMode || directPhotoPanActive)
+                    : kind === 'waypoint-label' || kind === 'waypoint-anchor'
+                        ? Boolean(waypoint)
+                        : routeDragActive;
         if (!enabled || !src) return;
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         if (pointers.size > 0) return;
@@ -224,6 +255,10 @@
             dy: 0,
             startScale: routeScale,
             previewScale: routeScale,
+            startPhotoOffsetX: photoOffsetX,
+            startPhotoOffsetY: photoOffsetY,
+            previewPhotoOffsetX: photoOffsetX,
+            previewPhotoOffsetY: photoOffsetY,
             startAnchorX: waypoint?.anchorNormX,
             startAnchorY: waypoint?.anchorNormY,
             snappedX: waypoint?.anchorNormX,
@@ -242,6 +277,12 @@
             const delta = (dx + dy) * 0.85;
             const nextScale = Math.min(0.95, Math.max(0.18, overlayDrag.startScale + delta));
             overlayDrag = { ...overlayDrag, dx, dy, previewScale: nextScale };
+        } else if (overlayDrag.kind === 'photo-pan') {
+            const deltaOffsetX = photoPanRatioX > 0.005 ? (dx * 2) / photoPanRatioX : 0;
+            const deltaOffsetY = photoPanRatioY > 0.005 ? (dy * 2) / photoPanRatioY : 0;
+            const previewPhotoOffsetX = Math.min(1, Math.max(-1, (overlayDrag.startPhotoOffsetX ?? 0) + deltaOffsetX));
+            const previewPhotoOffsetY = Math.min(1, Math.max(-1, (overlayDrag.startPhotoOffsetY ?? 0) + deltaOffsetY));
+            overlayDrag = { ...overlayDrag, dx, dy, previewPhotoOffsetX, previewPhotoOffsetY };
         } else if (overlayDrag.kind === 'waypoint-anchor') {
             const rawX = Math.min(1, Math.max(0, (overlayDrag.startAnchorX ?? 0.5) + dx));
             const rawY = Math.min(1, Math.max(0, (overlayDrag.startAnchorY ?? 0.5) + dy));
@@ -266,6 +307,14 @@
             onRouteMove?.(finished.dx, finished.dy);
         } else if (finished.kind === 'route-resize' && Math.abs(finished.previewScale - finished.startScale) > 0.004) {
             onRouteScale?.(Number(finished.previewScale.toFixed(3)));
+        } else if (finished.kind === 'difficulty' && (Math.abs(finished.dx) > 0.001 || Math.abs(finished.dy) > 0.001)) {
+            onDifficultyMove?.(finished.dx, finished.dy);
+        } else if (finished.kind === 'photo-pan') {
+            const nextX = Number((finished.previewPhotoOffsetX ?? photoOffsetX).toFixed(4));
+            const nextY = Number((finished.previewPhotoOffsetY ?? photoOffsetY).toFixed(4));
+            if (Math.abs(nextX - (finished.startPhotoOffsetX ?? 0)) > 0.002 || Math.abs(nextY - (finished.startPhotoOffsetY ?? 0)) > 0.002) {
+                onPhotoPan?.(nextX, nextY);
+            }
         } else if (finished.kind === 'waypoint-label' && finished.waypointId && (Math.abs(finished.dx) > 0.001 || Math.abs(finished.dy) > 0.001)) {
             onWaypointLabelMove?.(finished.waypointId, finished.dx, finished.dy);
         } else if (finished.kind === 'waypoint-anchor' && finished.waypointId && finished.snappedX !== undefined && finished.snappedY !== undefined) {
@@ -322,8 +371,14 @@
         }
     }
 
-    function handleOverlayKey(kind: 'hud' | 'route', event: KeyboardEvent) {
-        const enabled = kind === 'hud' ? hudDragActive : routeDragActive;
+    function handleOverlayKey(kind: 'hud' | 'route' | 'difficulty' | 'photo-pan', event: KeyboardEvent) {
+        const enabled = kind === 'hud'
+            ? hudDragActive
+            : kind === 'difficulty'
+                ? difficultyDragActive
+                : kind === 'photo-pan'
+                    ? (photoPanMode || directPhotoPanActive)
+                    : routeDragActive;
         if (!enabled || event.altKey || event.ctrlKey || event.metaKey) return;
         const step = event.shiftKey ? 0.05 : 0.02;
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -332,7 +387,13 @@
             const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
             const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
             if (kind === 'hud') onHudMove?.(dx, dy);
-            else onRouteMove?.(dx, dy);
+            else if (kind === 'difficulty') onDifficultyMove?.(dx, dy);
+            else if (kind === 'photo-pan') {
+                const panStep = event.shiftKey ? 0.2 : 0.08;
+                const nextX = canPanPhotoX ? Math.min(1, Math.max(-1, photoOffsetX + (event.key === 'ArrowLeft' ? -panStep : event.key === 'ArrowRight' ? panStep : 0))) : photoOffsetX;
+                const nextY = canPanPhotoY ? Math.min(1, Math.max(-1, photoOffsetY + (event.key === 'ArrowUp' ? -panStep : event.key === 'ArrowDown' ? panStep : 0))) : photoOffsetY;
+                onPhotoPan?.(Number(nextX.toFixed(4)), Number(nextY.toFixed(4)));
+            } else onRouteMove?.(dx, dy);
         } else if (kind === 'route' && ['+', '=', '-', '_'].includes(event.key)) {
             event.preventDefault();
             event.stopPropagation();
@@ -399,6 +460,7 @@
         {#if src}
             <img
                 data-testid="poster-preview"
+                class:animation-hidden={animationActive}
                 {src}
                 {alt}
                 draggable="false"
@@ -407,7 +469,17 @@
                 style:height={`${fitSize.height}px`}
                 style:transform={`translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
             />
-            {#if (hudDragActive && hudBounds) || (routeDragActive && routeBounds) || waypointHandles.length > 0 || waypointPickMode}
+            {#if animationActive}
+                <canvas
+                    class="poster-animation-canvas"
+                    data-testid="animation-canvas"
+                    bind:this={animationCanvas}
+                    style:width={`${fitSize.width}px`}
+                    style:height={`${fitSize.height}px`}
+                    style:transform={`translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+                ></canvas>
+            {/if}
+            {#if !animationActive && ((hudDragActive && hudBounds) || (routeDragActive && routeBounds) || (difficultyDragActive && difficultyBounds) || waypointHandles.length > 0 || waypointPickMode || photoPanMode || directPhotoPanActive)}
                 <div
                     class="overlay-handles"
                     class:pick-mode={waypointPickMode}
@@ -417,6 +489,44 @@
                     style:height={`${fitSize.height}px`}
                     style:transform={`translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
                 >
+                    {#if !waypointPickMode && (photoPanMode || directPhotoPanActive)}
+                        <div
+                            class="photo-pan-surface"
+                            class:explicit={photoPanMode}
+                            class:active={overlayDrag?.kind === 'photo-pan'}
+                            data-testid="photo-pan-surface"
+                            role="button"
+                            tabindex={photoPanMode ? 0 : -1}
+                            style:cursor={overlayDrag?.kind === 'photo-pan' ? 'grabbing' : photoPanCursor}
+                            aria-label={language === 'zh' ? '拖动调整背景照片位置，方向键微调' : 'Drag to pan background photo, arrow keys to nudge'}
+                            onpointerdown={(event) => beginOverlayDrag('photo-pan', event)}
+                            onpointermove={moveOverlayDrag}
+                            onpointerup={endOverlayDrag}
+                            onpointercancel={endOverlayDrag}
+                            onlostpointercapture={endOverlayDrag}
+                            onkeydown={(event) => handleOverlayKey('photo-pan', event)}
+                        >
+                            {#if overlayDrag?.kind === 'photo-pan' || photoPanMode}
+                                <span class="photo-pan-badge" data-testid="photo-pan-badge">
+                                    {#if overlayDrag?.kind === 'photo-pan'}
+                                        {#if canPanPhotoX && !canPanPhotoY}
+                                            {language === 'zh' ? `← 背景水平 ${Math.round((overlayDrag.previewPhotoOffsetX ?? 0) * 100)}% →` : `← Photo X ${Math.round((overlayDrag.previewPhotoOffsetX ?? 0) * 100)}% →`}
+                                        {:else if canPanPhotoY && !canPanPhotoX}
+                                            {language === 'zh' ? `↑ 背景垂直 ${Math.round((overlayDrag.previewPhotoOffsetY ?? 0) * 100)}% ↓` : `↑ Photo Y ${Math.round((overlayDrag.previewPhotoOffsetY ?? 0) * 100)}% ↓`}
+                                        {:else}
+                                            {language === 'zh' ? `背景位置 ${Math.round((overlayDrag.previewPhotoOffsetX ?? 0) * 100)}%, ${Math.round((overlayDrag.previewPhotoOffsetY ?? 0) * 100)}%` : `Photo ${Math.round((overlayDrag.previewPhotoOffsetX ?? 0) * 100)}%, ${Math.round((overlayDrag.previewPhotoOffsetY ?? 0) * 100)}%`}
+                                        {/if}
+                                    {:else}
+                                        {canPanPhotoX && !canPanPhotoY
+                                            ? (language === 'zh' ? '← 左右拖动调整背景图构图 →' : '← Drag left or right to frame photo →')
+                                            : canPanPhotoY && !canPanPhotoX
+                                                ? (language === 'zh' ? '↑ 上下拖动调整背景图构图 ↓' : '↑ Drag up or down to frame photo ↓')
+                                                : (language === 'zh' ? '拖动调整背景图构图' : 'Drag to frame photo')}
+                                    {/if}
+                                </span>
+                            {/if}
+                        </div>
+                    {/if}
                     {#if waypointPickMode}
                         <div
                             class="waypoint-pick-surface"
@@ -437,7 +547,7 @@
                             {/if}
                         </div>
                     {/if}
-                    {#if routeDragActive && routeBounds}
+                    {#if routeDragActive && routeBounds && !photoPanMode}
                     <div
                         class="overlay-handle overlay-handle-route"
                         class:active={overlayDrag?.kind === 'route' || overlayDrag?.kind === 'route-resize'}
@@ -471,7 +581,7 @@
                         ></span>
                     </div>
                     {/if}
-                    {#if hudDragActive && hudBounds}
+                    {#if hudDragActive && hudBounds && !photoPanMode}
                     <div
                         class="overlay-handle overlay-handle-hud"
                         class:active={overlayDrag?.kind === 'hud'}
@@ -493,7 +603,29 @@
                         <span class="overlay-handle-pill">{language === 'zh' ? '拖动数据' : 'Drag stats'}</span>
                     </div>
                     {/if}
-                    {#if !waypointPickMode && waypointHandles.length > 0}
+                    {#if difficultyDragActive && difficultyBounds && !waypointPickMode && !photoPanMode}
+                    <div
+                        class="overlay-handle overlay-handle-difficulty"
+                        class:active={overlayDrag?.kind === 'difficulty'}
+                        data-testid="overlay-drag-difficulty"
+                        role="button"
+                        tabindex="0"
+                        aria-label={language === 'zh' ? '拖动路线难度位置，按方向键微调' : 'Drag to move route difficulty badge, arrow keys to nudge'}
+                        style:left={`${(difficultyBounds.x + (overlayDrag?.kind === 'difficulty' ? overlayDrag.dx : 0)) * 100}%`}
+                        style:top={`${(difficultyBounds.y + (overlayDrag?.kind === 'difficulty' ? overlayDrag.dy : 0)) * 100}%`}
+                        style:width={`${difficultyBounds.width * 100}%`}
+                        style:height={`${difficultyBounds.height * 100}%`}
+                        onpointerdown={(event) => beginOverlayDrag('difficulty', event)}
+                        onpointermove={moveOverlayDrag}
+                        onpointerup={endOverlayDrag}
+                        onpointercancel={endOverlayDrag}
+                        onlostpointercapture={endOverlayDrag}
+                        onkeydown={(event) => handleOverlayKey('difficulty', event)}
+                    >
+                        <span class="overlay-handle-pill">{language === 'zh' ? '拖动难度' : 'Drag difficulty'}</span>
+                    </div>
+                    {/if}
+                    {#if !waypointPickMode && !photoPanMode && waypointHandles.length > 0}
                         {#if overlayDrag && (overlayDrag.kind === 'waypoint-label' || overlayDrag.kind === 'waypoint-anchor') && overlayDrag.waypointId}
                             {@const activeItem = waypointHandles.find((item) => item.id === overlayDrag?.waypointId)}
                             {#if activeItem}
@@ -566,8 +698,10 @@
     .poster-viewport.dragging { cursor: grabbing; }
     .poster-stage { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; }
     .poster-stage img { position: absolute; top: 50%; left: 50%; display: block; max-width: none; max-height: none; transform-origin: center; box-shadow: 0 14px 44px #39271624; pointer-events: none; }
+    .poster-stage img.animation-hidden { opacity: 0; }
+    .poster-animation-canvas { position: absolute; top: 50%; left: 50%; display: block; max-width: none; max-height: none; transform-origin: center; box-shadow: 0 14px 44px #39271624; pointer-events: none; z-index: 2; }
     .overlay-handles { position: absolute; top: 50%; left: 50%; transform-origin: center; pointer-events: none; z-index: 2; }
-    .overlay-handle { position: absolute; pointer-events: auto; cursor: grab; border-radius: 10px; border: 1.5px dashed transparent; transition: border-color 140ms ease, background-color 140ms ease; touch-action: none; }
+    .overlay-handle { position: absolute; z-index: 2; pointer-events: auto; cursor: grab; border-radius: 10px; border: 1.5px dashed transparent; transition: border-color 140ms ease, background-color 140ms ease; touch-action: none; }
     .overlay-handle:hover, .overlay-handle:focus-visible { border-color: rgba(244, 91, 31, 0.85); background: rgba(244, 91, 31, 0.08); outline: none; }
     .overlay-handle.active { cursor: grabbing; border-color: #F45B1F; background: rgba(244, 91, 31, 0.14); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7) inset; }
     .overlay-handle-pill { position: absolute; top: -11px; left: 8px; padding: 1px 7px; border-radius: 999px; background: rgba(24, 28, 34, 0.82); color: #fff; font-size: 10px; line-height: 1.5; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
@@ -575,6 +709,12 @@
     .overlay-resize-knob { position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; border-radius: 50%; background: #F45B1F; border: 2px solid #FFFFFF; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: nwse-resize; opacity: 0; transition: opacity 140ms ease, transform 140ms ease; touch-action: none; }
     .overlay-handle:hover .overlay-resize-knob, .overlay-handle:focus-visible .overlay-resize-knob, .overlay-handle.active .overlay-resize-knob { opacity: 1; }
     .overlay-resize-knob:hover { transform: scale(1.15); }
+    .overlay-handle-difficulty { z-index: 3; }
+    .photo-pan-surface { position: absolute; inset: 0; pointer-events: auto; z-index: 1; touch-action: none; }
+    .photo-pan-surface:focus-visible { outline: none; }
+    .photo-pan-surface.explicit { z-index: 5; background: rgba(244, 91, 31, 0.05); box-shadow: inset 0 0 0 2px rgba(244, 91, 31, 0.65); }
+    .photo-pan-surface.active { box-shadow: inset 0 0 0 2px #F45B1F; }
+    .photo-pan-badge { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); padding: 4px 12px; border-radius: 999px; background: rgba(24, 28, 34, 0.84); color: #fff; font-size: 11px; line-height: 1.5; white-space: nowrap; pointer-events: none; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24); }
     .waypoint-pick-surface { position: absolute; inset: 0; pointer-events: auto; cursor: crosshair; z-index: 4; background: rgba(244, 91, 31, 0.04); box-shadow: inset 0 0 0 2px rgba(244, 91, 31, 0.55); }
     .waypoint-pick-dot { position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #F45B1F; border: 2.5px solid #FFFFFF; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); transform: translate(-50%, -50%); pointer-events: none; }
     .waypoint-drag-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }

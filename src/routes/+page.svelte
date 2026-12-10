@@ -2,7 +2,7 @@
     import { onDestroy, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
     import { base } from '$app/paths';
-    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Type, Download, ShoppingBag, LoaderCircle, Link, Info, X, Plus, Crosshair, Trash2, Star, Check, Search } from '@lucide/svelte';
+    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Type, Download, ShoppingBag, LoaderCircle, Link, Info, X, Plus, Crosshair, Trash2, Star, Check, Search, ImageOff, Move, Play, Pause, RotateCcw, Film, Sparkles } from '@lucide/svelte';
     import { get } from 'svelte/store';
     import { _, locale } from 'svelte-i18n';
     import { BitsConfig } from 'bits-ui';
@@ -27,6 +27,20 @@
     import SiteSeo from '$lib/components/site-seo.svelte';
     import { createSampleTrack, getFrameDisplayDurationSeconds, getFrameLayout, getPosterLayout } from '$lib/route-frame/track';
     import { readFrameTrackFile } from '$lib/route-frame/track-file';
+    import { resolveTrackPhotoRequestUrl } from '$lib/route-frame/track-photos';
+    import {
+        clearPhotoSelectionState,
+        createInitialTrackPhotoSelection,
+        DEFAULT_TRACK_PHOTO_PAGE_SIZE,
+        getTrackPhotoDisplayLabel,
+        getTrackPhotoTooltip,
+        loadTrackPhoto,
+        resetPhotoSelectionOnTrackChange,
+        selectLocalPhotoState,
+        selectTrackPhotoState,
+        TrackPhotoLoadError,
+        type RasterizedPhotoResult,
+    } from '$lib/route-frame/photo-loader';
     import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
     import { prepareFrameTrack } from '$lib/route-frame/prepare';
     import { simplifyFrameDisplayTrack } from '$lib/route-frame/display';
@@ -35,16 +49,31 @@
     import { resetFrameMapFailures } from '$lib/route-frame/map';
     import { DEFAULT_FRAME_MAP_LANDMARK_CATEGORIES, FRAME_MAP_LANDMARK_CATEGORIES, getFrameMapLandmarkDefaultColor } from '$lib/route-frame/map-landmarks';
     import { formatFrameJourneySubtitle, getFrameJourneyAnchor, getFrameJourneyDates, type FrameJourneyLocation } from '$lib/route-frame/journey';
-    import { createFramePosterImage, downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
+    import { computePhotoCoverRect, createFramePosterImage, downloadFramePoster, renderFramePoster } from '$lib/route-frame/poster';
+    import {
+        ANIMATION_DURATION_PRESETS,
+        DEFAULT_ANIMATION_DURATION_SEC,
+        DEFAULT_ANIMATION_HOLD_SEC,
+        DEFAULT_ANIMATION_PREVIEW_LONG_EDGE,
+        disposeFrameAnimationScene,
+        downloadFrameAnimationVideo,
+        downloadFrameIosLivePhoto,
+        downloadFrameMotionPhoto,
+        drawFrameAnimationFrame,
+        getAnimationTotalDuration,
+        prepareFrameAnimationScene,
+        type FrameAnimationScene,
+    } from '$lib/route-frame/animation';
+    import { getDifficultyStarBadgeMetrics } from '$lib/route-frame/overlay-hud';
     import { downloadFramePosterPsd } from '$lib/route-frame/psd-export';
     import { FRAME_POSTER_PRESETS, FRAME_POSTER_DEFAULT_LONG_EDGE, FRAME_POSTER_MIN_LONG_EDGE, FRAME_POSTER_MAX_LONG_EDGE, getFramePosterDimensions, getFramePosterPixelDimensions } from '$lib/route-frame/canvas';
     import { createOverlayOptions, DEFAULT_ROUTE_CUSTOM_COLOR, estimateOverlayDifficulty, FRAME_DEFAULT_STATS, FRAME_STAT_IDS, getOverlayElevationGradientCss, getOverlayHudDragBounds, getOverlayRouteDragBounds, getOverlayRouteLayout, hasGeographicBackground, normalizeFrameVisibleStats, OVERLAY_ELEVATION_PALETTE_IDS, OVERLAY_MAX_STATS, OVERLAY_PRESETS, OVERLAY_STAT_IDS, resolvePosterAppearance, ROUTE_CUSTOM_COLORS, STUDIO_PRESET_IDS, STUDIO_PRESETS } from '$lib/route-frame/overlay';
     import { getFrameTypographyLabels } from '$lib/i18n/route-frame-typography';
-    import { BUILTIN_WAYPOINT_KINDS, buildTrackWaypointCandidates, computeDefaultWaypointOffset, createBuiltinWaypoint, createInitialTrackWaypoints, createWaypointFromTrackWaypoint, createWaypointId, DEFAULT_BUILTIN_WAYPOINT_KINDS, getAllWaypointScreenGeometries, getBuiltinWaypointDefaultName, sampleTrackAtProgress, snapNormalizedPointToTrack, WAYPOINT_KIND_COLORS, waypointHasVisibleLabel, type BuiltinWaypointKind, type TrackWaypointCandidate } from '$lib/route-frame/waypoints';
+    import { BUILTIN_WAYPOINT_KINDS, buildTrackWaypointCandidates, computeDefaultWaypointOffset, createBuiltinWaypoint, createInitialTrackWaypoints, createWaypointFromTrackWaypoint, createWaypointId, DEFAULT_BUILTIN_WAYPOINT_KINDS, getAllWaypointScreenGeometries, getBuiltinWaypointDefaultName, sampleTrackAtProgress, snapNormalizedPointToTrack, sortWaypointsAlongTrack, WAYPOINT_KIND_COLORS, waypointHasVisibleLabel, type BuiltinWaypointKind, type TrackWaypointCandidate } from '$lib/route-frame/waypoints';
     import { CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, getFrameTheme } from '$lib/route-frame/themes';
     import { getFrameThemeArtwork, getFrameUiIconMarkup } from '$lib/route-frame/presentation';
     import { localePreferenceCookie } from '$lib/i18n/preference';
-    import type { FrameInkMode, FrameOverlayElevationPalette, FrameOverlayMarkerStyle, FrameOverlayOptions, FramePosterRatio, FrameRouteColorMode, FrameStatId, FrameStudioPresetId, FrameTextEffect, FrameTypographyLayout, FrameContourStatus, FrameDesign, FrameFinish, FrameMapLandmarkCategory, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameView, FrameWaypoint } from '$lib/route-frame/types';
+    import type { FrameInkMode, FrameOverlayElevationPalette, FrameOverlayMarkerStyle, FrameOverlayOptions, FramePosterRatio, FrameRouteColorMode, FrameStatId, FrameStudioPresetId, FrameTextEffect, FrameTypographyLayout, FrameContourStatus, FrameDesign, FrameFinish, FrameMapLandmarkCategory, FrameMapStyleMode, FrameSatelliteDetails, FrameTerrainFailure, FrameTerrainStatus, FrameTerrainStyle, FrameTheme, FrameTrackPhoto, FrameView, FrameWaypoint } from '$lib/route-frame/types';
 
     const initialTrack = createSampleTrack();
     let track = $state(initialTrack);
@@ -84,10 +113,11 @@
         title: get(_)('route-frame-sample-title'),
         subtitle: sampleJourneySubtitle(),
         theme: 'midnight', composition: 'classic', finish: 'black', size: 'A4',
-        relief: 1, routeWidth: 1.6, showStats: true, showDifficulty: true, difficultyLevel: null, visibleStats: [...FRAME_DEFAULT_STATS],
+        relief: 1, routeWidth: 1.6, showStats: true, showDifficulty: true, difficultyLevel: null, difficultyPosition: null, visibleStats: [...FRAME_DEFAULT_STATS],
         showMap: true, mapStyle: 'vector', mapContrast: 50, mapOpacity: 100, satelliteOpacity: 85,
         showContours: false, contourDensity: 3, showTerrainOverlay: false, terrainStyle: 'hillshade', terrainShading: 3,
         showTerrain3d: false, terrain3dStrength: 3, photoDataUrl: null,
+        photoOffsetX: 0, photoOffsetY: 0,
         photoSaturation: 50, photoOpacity: 50, maskOpacity: 100,
     });
     let automaticSubtitle = $state(design.subtitle);
@@ -237,10 +267,58 @@
     let linkError = $state('');
     let elevationImporting = $state(false);
     let trackAbort: AbortController | undefined;
+    let photoAbort: AbortController | undefined;
     let photoImporting = $state(false);
     let uploadError = $state('');
     let photoError = $state(false);
+    let trackPhotoErrorKey = $state('');
+    let trackPhotoPickerOpen = $state(false);
+    let trackPhotoSearch = $state('');
+    let photoPanMode = $state(false);
+    let photoDimensions = $state<{ width: number; height: number } | null>(null);
+    let photoSelection = $state(createInitialTrackPhotoSelection());
+    let loadingTrackPhotoId = $state<string | null>(null);
+    let trackThumbStatus = $state<Record<string, 'loaded' | 'error'>>({});
+    const trackPhotoDataUrlCache = new Map<string, RasterizedPhotoResult>();
+    const trackPhotos = $derived(track.photos ?? []);
+    const hasSearchableTrackPhotos = $derived(
+        trackPhotos.length > 8 && trackPhotos.some((item) => Boolean(item.title || item.caption)),
+    );
+    const filteredTrackPhotos = $derived.by(() => {
+        const query = trackPhotoSearch.trim().toLowerCase();
+        if (!query) return trackPhotos;
+        return trackPhotos.filter((item) => {
+            const hay = `${item.title ?? ''} ${item.caption ?? ''} #${item.index}`.toLowerCase();
+            return hay.includes(query);
+        });
+    });
+    const visibleTrackPhotos = $derived(filteredTrackPhotos.slice(0, photoSelection.visibleCount));
+    const activeTrackPhoto = $derived(
+        photoSelection.selectedPhotoId
+            ? trackPhotos.find((item) => item.id === photoSelection.selectedPhotoId) ?? null
+            : null,
+    );
     let exportState: 'idle' | 'poster' | 'psd' = $state('idle');
+    let animationActive = $state(false);
+    let animationPlaying = $state(false);
+    let animationPreparing = $state(false);
+    let animationDurationSec = $state<number>(DEFAULT_ANIMATION_DURATION_SEC);
+    let animationShowPulse = $state(true);
+    let animationSyncElevation = $state(true);
+    let animationSyncStats = $state(true);
+    let animationElapsedSec = $state(0);
+    let animationCanvas = $state<HTMLCanvasElement | null>(null);
+    let animationExportState = $state<'idle' | 'mp4' | 'motion' | 'ios-live'>('idle');
+    let animationExportPercent = $state(0);
+    let animationNotice = $state<'mp4-success' | 'webm-success' | 'motion-success' | 'ios-live-success' | 'error' | 'motion-unsupported' | 'ios-live-unsupported' | null>(null);
+    let animationScene: FrameAnimationScene | null = null;
+    let animationPrepAbort: AbortController | undefined;
+    let animationExportAbort: AbortController | undefined;
+    let animationPrepGeneration = 0;
+    let animationRafId: number | undefined;
+    let animationLastFrameMs = 0;
+    const animationTotalDuration = $derived(getAnimationTotalDuration({ durationSec: animationDurationSec, holdSec: DEFAULT_ANIMATION_HOLD_SEC }));
+    const animationBusy = $derived(animationExportState !== 'idle');
     let purchaseOpen = $state(false);
     let aboutOpen = $state(false);
     let exportNotice: 'success' | 'error' | 'psd-success' | 'psd-error' | null = $state(null);
@@ -271,7 +349,7 @@
     const previewLoading = $derived(importing || photoImporting || (!previewReady && !previewFailed));
     const previewLoadingLabel = $derived.by(() => {
         if (importing) return linkFetching ? 'route-frame-link-fetching' : elevationImporting ? 'route-frame-importing-elevation' : 'route-frame-importing';
-        if (photoImporting) return 'route-frame-photo-loading';
+        if (photoImporting) return loadingTrackPhotoId ? 'route-frame-track-photos-loading' : 'route-frame-photo-loading';
         if (outputMode === 'frame' && !webglUnavailable && design.showTerrain3d && terrainStatus === 'loading') return 'route-frame-terrain3d-loading';
         if (design.showMap && mapStatus === 'loading') return design.mapStyle === 'satellite' ? 'route-frame-satellite-loading' : 'route-frame-map-loading';
         if (design.showContours && contourStatus === 'loading') return 'route-frame-contours-loading';
@@ -286,6 +364,12 @@
         importGeneration++;
         photoGeneration++;
         trackAbort?.abort();
+        photoAbort?.abort();
+        stopAnimationLoop();
+        animationPrepAbort?.abort();
+        animationExportAbort?.abort();
+        disposeFrameAnimationScene(animationScene);
+        animationScene = null;
         cancelJourneyLocation();
     });
     const language = $derived($locale === 'zh' ? 'zh' as const : 'en' as const);
@@ -464,6 +548,85 @@
             routeBox: { ...base.routeBox },
             hudPosition: { ...base.hudPosition },
         };
+        design.difficultyPosition = null;
+    }
+
+    const difficultyBadgeMetrics = $derived.by(() => {
+        if (outputMode !== 'poster' || !design.showDifficulty) return null;
+        return getDifficultyStarBadgeMetrics(track, activePosterLayout, {
+            variant: hudActive ? 'overlay' : 'editorial',
+            language,
+            levelOverride: design.difficultyLevel,
+            position: design.difficultyPosition,
+        });
+    });
+
+    function moveDifficultyBadge(deltaX: number, deltaY: number) {
+        if (exportState !== 'idle' || !difficultyBadgeMetrics) return;
+        const layout = activePosterLayout;
+        const widthRatio = difficultyBadgeMetrics.width / Math.max(1, layout.width);
+        const heightRatio = difficultyBadgeMetrics.height / Math.max(1, layout.height);
+        const curX = difficultyBadgeMetrics.leftX / Math.max(1, layout.width);
+        const curY = difficultyBadgeMetrics.topY / Math.max(1, layout.height);
+        const pad = 0.015;
+        const nextX = Math.min(Math.max(pad, 1 - pad - widthRatio), Math.max(pad, curX + deltaX));
+        const nextY = Math.min(Math.max(pad, 1 - pad - heightRatio), Math.max(pad, curY + deltaY));
+        design.difficultyPosition = {
+            x: Number(nextX.toFixed(4)),
+            y: Number(nextY.toFixed(4)),
+        };
+    }
+
+    const photoPanMetrics = $derived.by(() => {
+        if (!design.photoDataUrl || !photoDimensions) {
+            return { capable: false, canPanX: false, canPanY: false, panRatioX: 0, panRatioY: 0 };
+        }
+        const layout = activePosterLayout;
+        const rect = computePhotoCoverRect(
+            photoDimensions.width,
+            photoDimensions.height,
+            layout.width,
+            layout.height,
+            design.photoOffsetX ?? 0,
+            design.photoOffsetY ?? 0,
+        );
+        const panRatioX = rect.overflowX / Math.max(1, layout.width);
+        const panRatioY = rect.overflowY / Math.max(1, layout.height);
+        const canPanX = panRatioX > 0.005;
+        const canPanY = panRatioY > 0.005;
+        return {
+            capable: canPanX || canPanY,
+            canPanX,
+            canPanY,
+            panRatioX,
+            panRatioY,
+        };
+    });
+
+    $effect(() => {
+        if (!photoPanMetrics.capable || outputMode !== 'poster') photoPanMode = false;
+    });
+
+    function panPhotoBackground(nextOffsetX: number, nextOffsetY: number) {
+        if (!design.photoDataUrl || exportState !== 'idle') return;
+        const clampedX = Number(Math.min(1, Math.max(-1, Number.isFinite(nextOffsetX) ? nextOffsetX : 0)).toFixed(4));
+        const clampedY = Number(Math.min(1, Math.max(-1, Number.isFinite(nextOffsetY) ? nextOffsetY : 0)).toFixed(4));
+        if (clampedX === (design.photoOffsetX ?? 0) && clampedY === (design.photoOffsetY ?? 0)) return;
+        design.photoOffsetX = clampedX;
+        design.photoOffsetY = clampedY;
+        invalidateBackground();
+    }
+
+    function changePhotoOffsetX(percent: number) {
+        panPhotoBackground(percent / 100, design.photoOffsetY ?? 0);
+    }
+
+    function changePhotoOffsetY(percent: number) {
+        panPhotoBackground(design.photoOffsetX ?? 0, percent / 100);
+    }
+
+    function resetPhotoOffset() {
+        panPhotoBackground(0, 0);
     }
 
     const trackWaypointCandidates = $derived.by(() => buildTrackWaypointCandidates(track));
@@ -492,7 +655,7 @@
             candidate.key,
             candidate.snapped,
         );
-        waypoints = [...waypoints, created];
+        waypoints = sortWaypointsAlongTrack([...waypoints, created]);
         showWaypoints = true;
         waypointPickMode = false;
     }
@@ -523,11 +686,7 @@
         }
         const created = createBuiltinWaypoint(track, activePosterLayout, kind, language, existingWaypointAnchors());
         if (!created) return;
-        // Keep built-in waypoints ordered before custom waypoints
-        const builtins = [...waypoints.filter((item) => item.kind && item.kind !== 'custom'), created]
-            .sort((a, b) => BUILTIN_WAYPOINT_KINDS.indexOf(a.kind as BuiltinWaypointKind) - BUILTIN_WAYPOINT_KINDS.indexOf(b.kind as BuiltinWaypointKind));
-        const customs = waypoints.filter((item) => !item.kind || item.kind === 'custom');
-        waypoints = [...builtins, ...customs];
+        waypoints = sortWaypointsAlongTrack([...waypoints, created]);
         showWaypoints = true;
     }
 
@@ -544,7 +703,7 @@
         const anchorNormX = Math.min(0.98, Math.max(0.02, projected.x / Math.max(1, layout.width)));
         const anchorNormY = Math.min(0.98, Math.max(0.02, projected.y / Math.max(1, layout.height)));
         const offset = computeDefaultWaypointOffset(anchorNormX, anchorNormY, existingWaypointAnchors());
-        waypoints = [
+        waypoints = sortWaypointsAlongTrack([
             ...waypoints,
             {
                 id: createWaypointId(),
@@ -560,7 +719,7 @@
                 labelOffsetY: offset.labelOffsetY,
                 source: 'manual',
             },
-        ];
+        ]);
         showWaypoints = true;
         waypointPickMode = false;
     }
@@ -576,7 +735,7 @@
         const offset = computeDefaultWaypointOffset(anchorNormX, anchorNormY, existingWaypointAnchors());
         const customCount = waypoints.filter((item) => !item.kind || item.kind === 'custom').length;
         const defaultName = $_('route-frame-waypoints-default-name', { values: { index: customCount + 1 } });
-        waypoints = [
+        waypoints = sortWaypointsAlongTrack([
             ...waypoints,
             {
                 id: createWaypointId(),
@@ -592,7 +751,7 @@
                 labelOffsetY: offset.labelOffsetY,
                 source: 'manual',
             },
-        ];
+        ]);
         showWaypoints = true;
         waypointPickMode = false;
     }
@@ -608,7 +767,7 @@
     function moveWaypointAnchor(id: string, normX: number, normY: number) {
         if (exportState !== 'idle') return;
         const snapped = snapNormalizedPointToTrack(track, activePosterLayout, normX, normY);
-        waypoints = waypoints.map((item) => item.id === id
+        waypoints = sortWaypointsAlongTrack(waypoints.map((item) => item.id === id
             ? {
                 ...item,
                 lat: snapped.lat,
@@ -617,13 +776,13 @@
                 progress: snapped.progress,
                 distanceKm: snapped.distanceKm,
             }
-            : item);
+            : item));
     }
 
-    function slideWaypointProgress(id: string, progressPercent: number) {
+    function slideWaypointProgress(id: string, progressPercent: number, commit = false) {
         if (exportState !== 'idle') return;
         const snapped = sampleTrackAtProgress(track, progressPercent / 100);
-        waypoints = waypoints.map((item) => item.id === id
+        const updated = waypoints.map((item) => item.id === id
             ? {
                 ...item,
                 lat: snapped.lat,
@@ -633,6 +792,7 @@
                 distanceKm: snapped.distanceKm,
             }
             : item);
+        waypoints = commit ? sortWaypointsAlongTrack(updated) : updated;
     }
 
     function moveWaypointLabel(id: string, deltaX: number, deltaY: number) {
@@ -940,6 +1100,7 @@
         linkError = '';
         const activeKinds = activeBuiltinWaypointKinds();
         track = createSampleTrack();
+        resetTrackPhotoState();
         design.difficultyLevel = null;
         const sampleLayout = hudActive
             ? (() => {
@@ -1030,6 +1191,7 @@
             if (generation !== importGeneration) return;
             const activeKinds = activeBuiltinWaypointKinds();
             track = next;
+            resetTrackPhotoState();
             design.difficultyLevel = null;
             const nextLayout = hudActive
                 ? (() => {
@@ -1078,6 +1240,116 @@
         void importTrack(event.dataTransfer?.files[0]);
     }
 
+    function resetTrackPhotoState() {
+        photoGeneration++;
+        photoAbort?.abort();
+        photoAbort = undefined;
+        photoImporting = false;
+        loadingTrackPhotoId = null;
+        trackPhotoErrorKey = '';
+        trackPhotoPickerOpen = false;
+        trackPhotoSearch = '';
+        trackThumbStatus = {};
+        trackPhotoDataUrlCache.clear();
+        const { nextState, shouldClearPhotoDataUrl } = resetPhotoSelectionOnTrackChange(photoSelection);
+        photoSelection = nextState;
+        if (shouldClearPhotoDataUrl) {
+            design.photoDataUrl = null;
+            design.photoOffsetX = 0;
+            design.photoOffsetY = 0;
+            photoDimensions = null;
+            photoPanMode = false;
+            invalidateBackground();
+        }
+    }
+
+    function markTrackThumbStatus(photoId: string, status: 'loaded' | 'error') {
+        if (trackThumbStatus[photoId] === status) return;
+        trackThumbStatus = { ...trackThumbStatus, [photoId]: status };
+    }
+
+    function showMoreTrackPhotos() {
+        if (photoSelection.visibleCount >= filteredTrackPhotos.length) {
+            photoSelection = { ...photoSelection, visibleCount: DEFAULT_TRACK_PHOTO_PAGE_SIZE };
+        } else {
+            photoSelection = { ...photoSelection, visibleCount: Math.min(filteredTrackPhotos.length, photoSelection.visibleCount + DEFAULT_TRACK_PHOTO_PAGE_SIZE) };
+        }
+    }
+
+    async function selectTrackPhoto(photo: FrameTrackPhoto) {
+        if (exportState !== 'idle') return;
+        if (photoSelection.selectedPhotoId === photo.id && design.photoDataUrl && loadingTrackPhotoId !== photo.id) {
+            removePhoto();
+            trackPhotoPickerOpen = false;
+            return;
+        }
+        const generation = ++photoGeneration;
+        photoAbort?.abort();
+        photoAbort = undefined;
+        photoError = false;
+        trackPhotoErrorKey = '';
+
+        const cached = trackPhotoDataUrlCache.get(photo.id);
+        if (cached) {
+            loadingTrackPhotoId = null;
+            photoImporting = false;
+            design.photoDataUrl = cached.dataUrl;
+            design.photoOffsetX = 0;
+            design.photoOffsetY = 0;
+            photoDimensions = { width: cached.width, height: cached.height };
+            photoSelection = selectTrackPhotoState(photoSelection, photo.id);
+            if (design.showMap && (design.photoOpacity ?? 50) >= 95) {
+                design.photoOpacity = 50;
+            }
+            invalidateBackground();
+            trackPhotoPickerOpen = false;
+            return;
+        }
+
+        loadingTrackPhotoId = photo.id;
+        photoImporting = true;
+        const controller = new AbortController();
+        photoAbort = controller;
+        try {
+            const loaded = await loadTrackPhoto(photo, { basePath: base, signal: controller.signal });
+            if (generation !== photoGeneration) return;
+            if (trackPhotoDataUrlCache.size >= 10) {
+                const oldestKey = trackPhotoDataUrlCache.keys().next().value;
+                if (oldestKey !== undefined) trackPhotoDataUrlCache.delete(oldestKey);
+            }
+            trackPhotoDataUrlCache.set(photo.id, loaded);
+            markTrackThumbStatus(photo.id, 'loaded');
+            design.photoDataUrl = loaded.dataUrl;
+            design.photoOffsetX = 0;
+            design.photoOffsetY = 0;
+            photoDimensions = { width: loaded.width, height: loaded.height };
+            photoSelection = selectTrackPhotoState(photoSelection, photo.id);
+            if (design.showMap && (design.photoOpacity ?? 50) >= 95) {
+                design.photoOpacity = 50;
+            }
+            invalidateBackground();
+            trackPhotoPickerOpen = false;
+        } catch (error) {
+            if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+            if (generation === photoGeneration) {
+                if (error instanceof TrackPhotoLoadError) {
+                    trackPhotoErrorKey = `route-frame-track-photo-error-${error.code}`;
+                    if (error.code === 'invalid_image' || error.code === 'network') {
+                        markTrackThumbStatus(photo.id, 'error');
+                    }
+                } else {
+                    trackPhotoErrorKey = 'route-frame-track-photo-error-network';
+                }
+            }
+        } finally {
+            if (generation === photoGeneration) {
+                photoImporting = false;
+                loadingTrackPhotoId = null;
+                photoAbort = undefined;
+            }
+        }
+    }
+
     async function pickPhoto(event: Event) {
         if (exportState !== 'idle') return;
         const input = event.currentTarget as HTMLInputElement;
@@ -1085,8 +1357,12 @@
         input.value = '';
         if (!file) return;
         const generation = ++photoGeneration;
+        photoAbort?.abort();
+        photoAbort = undefined;
+        loadingTrackPhotoId = null;
         photoImporting = false;
         photoError = false;
+        trackPhotoErrorKey = '';
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 15 * 1024 * 1024) {
             photoError = true;
             return;
@@ -1104,6 +1380,10 @@
             context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
             if (generation === photoGeneration) {
                 design.photoDataUrl = canvas.toDataURL(file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.92);
+                design.photoOffsetX = 0;
+                design.photoOffsetY = 0;
+                photoDimensions = { width: canvas.width, height: canvas.height };
+                photoSelection = selectLocalPhotoState(photoSelection);
                 if (design.showMap && (design.photoOpacity ?? 50) >= 95) {
                     design.photoOpacity = 50;
                 }
@@ -1120,9 +1400,18 @@
     function removePhoto() {
         if (exportState !== 'idle') return;
         photoGeneration++;
+        photoAbort?.abort();
+        photoAbort = undefined;
+        loadingTrackPhotoId = null;
         photoImporting = false;
         photoError = false;
+        trackPhotoErrorKey = '';
+        photoSelection = clearPhotoSelectionState(photoSelection);
         design.photoDataUrl = null;
+        design.photoOffsetX = 0;
+        design.photoOffsetY = 0;
+        photoDimensions = null;
+        photoPanMode = false;
         invalidateBackground();
     }
 
@@ -1154,6 +1443,243 @@
             exportState = 'idle';
         }
     }
+
+    function stopAnimationLoop() {
+        if (animationRafId !== undefined) {
+            cancelAnimationFrame(animationRafId);
+            animationRafId = undefined;
+        }
+    }
+
+    function paintAnimationCanvas(elapsed = animationElapsedSec) {
+        if (!animationCanvas || !animationScene) return;
+        if (animationCanvas.width !== animationScene.width || animationCanvas.height !== animationScene.height) {
+            animationCanvas.width = animationScene.width;
+            animationCanvas.height = animationScene.height;
+        }
+        const ctx = animationCanvas.getContext('2d');
+        if (!ctx) return;
+        drawFrameAnimationFrame(ctx, animationScene, elapsed, {
+            durationSec: animationDurationSec,
+            holdSec: DEFAULT_ANIMATION_HOLD_SEC,
+            showHeadPulse: animationShowPulse,
+            syncElevation: animationSyncElevation,
+            syncStats: animationSyncStats,
+        });
+    }
+
+    function startAnimationLoop() {
+        stopAnimationLoop();
+        if (!animationActive || !animationPlaying || !animationScene) return;
+        animationLastFrameMs = performance.now();
+        const tick = (now: number) => {
+            if (!animationActive || !animationPlaying || !animationScene) {
+                animationRafId = undefined;
+                return;
+            }
+            const dt = Math.min(0.08, Math.max(0, (now - animationLastFrameMs) / 1000));
+            animationLastFrameMs = now;
+            const total = getAnimationTotalDuration({ durationSec: animationDurationSec, holdSec: DEFAULT_ANIMATION_HOLD_SEC });
+            const next = animationElapsedSec + dt;
+            animationElapsedSec = next >= total ? next % total : next;
+            paintAnimationCanvas(animationElapsedSec);
+            animationRafId = requestAnimationFrame(tick);
+        };
+        animationRafId = requestAnimationFrame(tick);
+    }
+
+    function openAnimationPreview() {
+        if (outputMode !== 'poster' || importing || photoImporting || !posterReady) return;
+        waypointPickMode = false;
+        photoPanMode = false;
+        animationNotice = null;
+        animationElapsedSec = 0;
+        animationPlaying = true;
+        animationActive = true;
+    }
+
+    function closeAnimationPreview() {
+        stopAnimationLoop();
+        animationPrepGeneration++;
+        animationPrepAbort?.abort();
+        animationPrepAbort = undefined;
+        animationExportAbort?.abort();
+        animationExportAbort = undefined;
+        animationExportState = 'idle';
+        animationExportPercent = 0;
+        animationPlaying = false;
+        animationPreparing = false;
+        animationActive = false;
+        animationNotice = null;
+        disposeFrameAnimationScene(animationScene);
+        animationScene = null;
+    }
+
+    function toggleAnimationPlayPause() {
+        if (!animationActive || animationPreparing) return;
+        animationPlaying = !animationPlaying;
+        if (animationPlaying) startAnimationLoop();
+        else stopAnimationLoop();
+    }
+
+    function replayAnimation() {
+        if (!animationActive || animationPreparing) return;
+        animationElapsedSec = 0;
+        animationPlaying = true;
+        paintAnimationCanvas(0);
+        startAnimationLoop();
+    }
+
+    function scrubAnimation(nextSeconds: number) {
+        if (!animationActive) return;
+        const total = animationTotalDuration;
+        animationPlaying = false;
+        stopAnimationLoop();
+        animationElapsedSec = Math.min(total, Math.max(0, nextSeconds));
+        paintAnimationCanvas(animationElapsedSec);
+    }
+
+    function setAnimationDuration(sec: number) {
+        animationDurationSec = sec;
+        animationElapsedSec = 0;
+        if (animationScene) {
+            paintAnimationCanvas(0);
+            if (animationPlaying) startAnimationLoop();
+        }
+    }
+
+    function cancelAnimationExport() {
+        animationExportAbort?.abort();
+    }
+
+    async function exportAnimation(kind: 'mp4' | 'motion' | 'ios-live') {
+        if (outputMode !== 'poster' || animationExportState !== 'idle' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || !terrainOverlayReady) return;
+        const wasPlaying = animationPlaying;
+        animationPlaying = false;
+        stopAnimationLoop();
+        animationExportState = kind;
+        animationExportPercent = 0;
+        animationNotice = null;
+        const controller = new AbortController();
+        animationExportAbort = controller;
+        try {
+            await document.fonts.ready;
+            const config = {
+                durationSec: animationDurationSec,
+                holdSec: DEFAULT_ANIMATION_HOLD_SEC,
+                showHeadPulse: animationShowPulse,
+                syncElevation: animationSyncElevation,
+                syncStats: animationSyncStats,
+            };
+            if (kind === 'mp4') {
+                const res = await downloadFrameAnimationVideo(track, { ...flatDesign }, config, {
+                    language,
+                    signal: controller.signal,
+                    onProgress: (p) => { animationExportPercent = p.percent; },
+                });
+                animationNotice = res.extension === 'mp4' ? 'mp4-success' : 'webm-success';
+            } else if (kind === 'motion') {
+                await downloadFrameMotionPhoto(track, { ...flatDesign }, config, {
+                    language,
+                    signal: controller.signal,
+                    onProgress: (p) => { animationExportPercent = p.percent; },
+                });
+                animationNotice = 'motion-success';
+            } else {
+                await downloadFrameIosLivePhoto(track, { ...flatDesign }, config, {
+                    language,
+                    signal: controller.signal,
+                    onProgress: (p) => { animationExportPercent = p.percent; },
+                });
+                animationNotice = 'ios-live-success';
+            }
+        } catch (error) {
+            if (!(controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError'))) {
+                const code = error instanceof Error ? error.message : '';
+                animationNotice = code === 'FRAME_MOTION_PHOTO_UNSUPPORTED'
+                    ? 'motion-unsupported'
+                    : code === 'FRAME_IOS_LIVE_PHOTO_UNSUPPORTED'
+                        ? 'ios-live-unsupported'
+                        : 'error';
+            }
+        } finally {
+            animationExportState = 'idle';
+            animationExportPercent = 0;
+            animationExportAbort = undefined;
+            if (wasPlaying && animationActive && animationScene) {
+                animationPlaying = true;
+                startAnimationLoop();
+            }
+        }
+    }
+
+    $effect(() => {
+        if (!animationActive) return;
+        if (outputMode !== 'poster') {
+            closeAnimationPreview();
+            return;
+        }
+        // Track reactive inputs so editing style/photo/waypoints refreshes the animation base live.
+        const snapshotTrack = track;
+        const snapshotDesign = { ...flatDesign };
+        const snapshotLang = language;
+        const snapshotSyncEle = animationSyncElevation;
+        const snapshotSyncStats = animationSyncStats;
+        const snapshotRev = mapRevision;
+        void snapshotRev;
+
+        const generation = ++animationPrepGeneration;
+        animationPrepAbort?.abort();
+        const controller = new AbortController();
+        animationPrepAbort = controller;
+        animationPreparing = true;
+        stopAnimationLoop();
+
+        const timer = setTimeout(async () => {
+            try {
+                const nextScene = await prepareFrameAnimationScene(snapshotTrack, snapshotDesign, {
+                    language: snapshotLang,
+                    outputLongEdge: DEFAULT_ANIMATION_PREVIEW_LONG_EDGE,
+                    syncElevation: snapshotSyncEle,
+                    syncStats: snapshotSyncStats,
+                    signal: controller.signal,
+                });
+                if (generation !== animationPrepGeneration || !animationActive) {
+                    disposeFrameAnimationScene(nextScene);
+                    return;
+                }
+                disposeFrameAnimationScene(animationScene);
+                animationScene = nextScene;
+                animationPreparing = false;
+                paintAnimationCanvas(animationElapsedSec);
+                if (animationPlaying) startAnimationLoop();
+            } catch (error) {
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+                if (generation === animationPrepGeneration) {
+                    animationPreparing = false;
+                }
+            }
+        }, 80);
+
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    });
+
+    $effect(() => {
+        if (!animationActive || !animationCanvas || !animationScene) return;
+        // Re-paint immediately when canvas binds or pulse toggle changes while paused.
+        void animationShowPulse;
+        paintAnimationCanvas(animationElapsedSec);
+    });
+
+    $effect(() => {
+        if (animationNotice !== 'mp4-success' && animationNotice !== 'webm-success' && animationNotice !== 'motion-success' && animationNotice !== 'ios-live-success') return;
+        const delayMs = animationNotice === 'ios-live-success' ? 8_000 : 5_000;
+        const timer = setTimeout(() => { animationNotice = null; }, delayMs);
+        return () => clearTimeout(timer);
+    });
 
     async function exportPsd() {
         if (outputMode !== 'poster' || exportState !== 'idle' || !posterReady || !mapReady || !contoursReady || !terrainOverlayReady || importing || photoImporting) return;
@@ -1294,7 +1820,7 @@
 
 {#snippet previewStatus()}
     <div class="output-status">
-        <p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{!design.showMap && design.photoDataUrl ? $_('route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p>
+        <p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{!design.showMap && design.photoDataUrl ? $_(photoSelection.photoSource === 'track' ? 'route-frame-track-photo-background' : 'route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p>
         {#if outputMode === 'frame' && webglUnavailable}<p class="fallback-note" role="status">{$_('route-frame-webgl-fallback')}</p>{/if}
     </div>
 {/snippet}
@@ -1557,15 +2083,199 @@
                                 <Separator class="control-separator" />
                                 <p class="subsection-heading">{$_('route-frame-backdrop-photo-title')}</p>
                                 <div class="photo-controls">
-                                    <Button variant="outline" class="photo-button" data-testid="photo-upload-button" onclick={() => photoFileInput?.click()} disabled={photoImporting || exportState !== 'idle'} aria-busy={photoImporting}>{#if photoImporting}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('image', 17)}{/if}{photoImporting ? $_('route-frame-photo-loading') : design.photoDataUrl ? $_('route-frame-photo-replace') : $_('route-frame-photo-add')}</Button>
+                                    <Button variant="outline" class="photo-button" data-testid="photo-upload-button" onclick={() => photoFileInput?.click()} disabled={photoImporting || exportState !== 'idle'} aria-busy={photoImporting && !loadingTrackPhotoId}>{#if photoImporting && !loadingTrackPhotoId}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}{@render icon('image', 17)}{/if}{photoImporting && !loadingTrackPhotoId ? $_('route-frame-photo-loading') : design.photoDataUrl ? $_('route-frame-photo-replace') : $_('route-frame-photo-add')}</Button>
                                     {#if design.photoDataUrl}<Button variant="outline" size="icon" data-testid="remove-photo" onclick={removePhoto} aria-label={$_('route-frame-photo-remove')} disabled={exportState !== 'idle'}>{@render icon('close', 16)}</Button>{/if}
                                 </div>
+                                {#if trackPhotos.length > 0}
+                                    <Dialog.Root bind:open={() => trackPhotoPickerOpen, (open) => { if (!open || exportState === 'idle') { trackPhotoPickerOpen = open; if (!open) trackPhotoErrorKey = ''; } }}>
+                                        <Dialog.Trigger disabled={exportState !== 'idle'}>
+                                            {#snippet child({ props })}
+                                                <Button {...props} variant="outline" size="sm" class="track-photo-trigger-btn" data-testid="track-photo-picker-open">
+                                                    <span class="track-photo-trigger-label">
+                                                        {#if activeTrackPhoto && design.photoDataUrl}
+                                                            <img src={design.photoDataUrl} alt="" class="track-photo-trigger-thumb" aria-hidden="true" />
+                                                        {:else}
+                                                            {@render icon('image', 15)}
+                                                        {/if}
+                                                        <span>{$_('route-frame-track-photos-picker-open', { values: { count: trackPhotos.length } })}</span>
+                                                    </span>
+                                                    {#if activeTrackPhoto}
+                                                        <Badge variant="secondary" class="track-photo-trigger-badge" data-testid="track-photo-active">
+                                                            {getTrackPhotoDisplayLabel(activeTrackPhoto, $_('route-frame-track-photos-fallback-label'))}
+                                                        </Badge>
+                                                    {/if}
+                                                </Button>
+                                            {/snippet}
+                                        </Dialog.Trigger>
+                                        <Dialog.Content class="track-photo-dialog" data-testid="track-photo-picker" aria-describedby={undefined}>
+                                            <div class="theme-picker-header">
+                                                <div class="track-photo-dialog-heading">
+                                                    <Dialog.Title>{$_('route-frame-track-photos-title', { values: { count: trackPhotos.length } })}</Dialog.Title>
+                                                    {#if activeTrackPhoto}
+                                                        <Badge variant="secondary">{$_('route-frame-track-photos-active', { values: { label: getTrackPhotoDisplayLabel(activeTrackPhoto, $_('route-frame-track-photos-fallback-label')) } })}</Badge>
+                                                    {/if}
+                                                </div>
+                                                <Dialog.Close>
+                                                    {#snippet child({ props })}
+                                                        <Button {...props} variant="ghost" size="icon" class="theme-picker-close" data-testid="track-photo-picker-close" aria-label={$_('route-frame-track-photos-picker-close')}><X size={20} aria-hidden="true" /></Button>
+                                                    {/snippet}
+                                                </Dialog.Close>
+                                            </div>
+                                            <div class="track-photo-dialog-toolbar">
+                                                {#if hasSearchableTrackPhotos}
+                                                    <div class="track-wpt-search-wrap">
+                                                        <Search size={15} class="track-wpt-search-icon" aria-hidden="true" />
+                                                        <Input
+                                                            type="search"
+                                                            class="track-wpt-search-input"
+                                                            data-testid="track-photo-picker-search"
+                                                            value={trackPhotoSearch}
+                                                            oninput={(event) => {
+                                                                trackPhotoSearch = event.currentTarget.value;
+                                                                photoSelection = { ...photoSelection, visibleCount: DEFAULT_TRACK_PHOTO_PAGE_SIZE };
+                                                            }}
+                                                            placeholder={$_('route-frame-track-photos-picker-search')}
+                                                            aria-label={$_('route-frame-track-photos-picker-search')}
+                                                        />
+                                                        {#if trackPhotoSearch}
+                                                            <Button variant="ghost" size="icon" class="track-wpt-search-clear" onclick={() => { trackPhotoSearch = ''; }} aria-label={$_('route-frame-track-photos-picker-close')}><X size={14} aria-hidden="true" /></Button>
+                                                        {/if}
+                                                    </div>
+                                                {/if}
+                                                <p class="microcopy track-photo-dialog-hint">{$_('route-frame-track-photos-hint')}</p>
+                                                {#if trackPhotoErrorKey}
+                                                    <p class="error-note track-photo-dialog-error" data-testid="track-photo-error" role="alert">{$_(trackPhotoErrorKey)}</p>
+                                                {/if}
+                                            </div>
+                                            <div class="track-photo-dialog-body">
+                                                {#if visibleTrackPhotos.length === 0}
+                                                    <p class="track-wpt-picker-empty">{$_('route-frame-track-photos-picker-empty')}</p>
+                                                {:else}
+                                                    <div class="track-photo-grid" role="group" aria-label={$_('route-frame-track-photos-title', { values: { count: trackPhotos.length } })}>
+                                                        {#each visibleTrackPhotos as photo (photo.id)}
+                                                            {@const selected = photoSelection.selectedPhotoId === photo.id && Boolean(design.photoDataUrl)}
+                                                            {@const isLoading = loadingTrackPhotoId === photo.id}
+                                                            {@const thumbState = trackThumbStatus[photo.id]}
+                                                            {@const isFailed = thumbState === 'error'}
+                                                            {@const label = getTrackPhotoDisplayLabel(photo, $_('route-frame-track-photos-fallback-label'))}
+                                                            {@const tooltip = getTrackPhotoTooltip(photo, $_('route-frame-track-photos-fallback-label'))}
+                                                            {@const thumbUrl = resolveTrackPhotoRequestUrl(photo.url, base).url}
+                                                            <button
+                                                                type="button"
+                                                                class="track-photo-card"
+                                                                class:chosen={selected}
+                                                                class:loading={isLoading}
+                                                                class:failed={isFailed}
+                                                                data-testid={`track-photo-option-${photo.index}`}
+                                                                data-photo-id={photo.id}
+                                                                aria-pressed={selected}
+                                                                aria-busy={isLoading}
+                                                                title={tooltip}
+                                                                onclick={() => selectTrackPhoto(photo)}
+                                                                disabled={exportState !== 'idle'}
+                                                            >
+                                                                <span class="track-photo-thumb" class:pending={!thumbState}>
+                                                                    {#if isFailed}
+                                                                        <span class="track-photo-fallback" aria-hidden="true">
+                                                                            <ImageOff size={18} />
+                                                                            <span>{$_('route-frame-track-photos-load-failed')}</span>
+                                                                        </span>
+                                                                    {:else}
+                                                                        <img
+                                                                            src={thumbUrl}
+                                                                            alt={label}
+                                                                            loading="lazy"
+                                                                            decoding="async"
+                                                                            referrerpolicy="no-referrer"
+                                                                            onload={() => markTrackThumbStatus(photo.id, 'loaded')}
+                                                                            onerror={() => markTrackThumbStatus(photo.id, 'error')}
+                                                                        />
+                                                                    {/if}
+                                                                    {#if isLoading}
+                                                                        <span class="track-photo-overlay" aria-hidden="true">
+                                                                            <LoaderCircle size={20} class="loading-spinner" />
+                                                                        </span>
+                                                                    {:else if selected}
+                                                                        <span class="track-photo-badge" aria-hidden="true">
+                                                                            <Check size={12} />
+                                                                        </span>
+                                                                    {/if}
+                                                                </span>
+                                                                <span class="track-photo-label">{label}</span>
+                                                            </button>
+                                                        {/each}
+                                                    </div>
+                                                    {#if filteredTrackPhotos.length > DEFAULT_TRACK_PHOTO_PAGE_SIZE}
+                                                        <Button
+                                                            variant="outline"
+                                                            size="sm"
+                                                            class="track-photo-more"
+                                                            data-testid="track-photo-show-more"
+                                                            onclick={showMoreTrackPhotos}
+                                                            disabled={exportState !== 'idle'}
+                                                        >
+                                                            {photoSelection.visibleCount < filteredTrackPhotos.length
+                                                                ? $_('route-frame-track-photos-show-more', { values: { count: filteredTrackPhotos.length - photoSelection.visibleCount } })
+                                                                : $_('route-frame-track-photos-show-less')}
+                                                        </Button>
+                                                    {/if}
+                                                {/if}
+                                            </div>
+                                            <div class="track-photo-dialog-footer">
+                                                {#if activeTrackPhoto}
+                                                    <Button variant="outline" size="sm" data-testid="track-photo-clear" onclick={() => { removePhoto(); trackPhotoPickerOpen = false; }} disabled={exportState !== 'idle'}>
+                                                        {$_('route-frame-track-photos-clear')}
+                                                    </Button>
+                                                {/if}
+                                                <Button variant="default" size="sm" onclick={() => { trackPhotoPickerOpen = false; }}>
+                                                    {$_('route-frame-track-photos-picker-done')}
+                                                </Button>
+                                            </div>
+                                        </Dialog.Content>
+                                    </Dialog.Root>
+                                {/if}
                                 {#if design.photoDataUrl}
                                     <div class="photo-adjustments sub-controls">
                                         <div class="range-label"><Label for="photo-opacity">{$_('route-frame-photo-opacity')}</Label><output for="photo-opacity">{design.photoOpacity ?? 50}%</output></div>
                                         <Slider type="single" min={0} max={100} step={5} value={design.photoOpacity ?? 50} onValueChange={changePhotoOpacity} disabled={exportState !== 'idle'} thumbProps={{ 'id': "photo-opacity", 'data-testid': "photo-opacity", 'aria-label': $_('route-frame-photo-opacity'), 'aria-valuetext': $_('route-frame-photo-opacity-value', { values: { value: design.photoOpacity ?? 50 } }) }} />
                                         <div class="range-label"><Label for="photo-saturation">{$_('route-frame-photo-saturation')}</Label><output for="photo-saturation">{design.photoSaturation ?? 50}%</output></div>
                                         <Slider type="single" min={0} max={120} step={5} value={design.photoSaturation ?? 50} onValueChange={changePhotoSaturation} disabled={exportState !== 'idle'} thumbProps={{ 'id': "photo-saturation", 'data-testid': "photo-saturation", 'aria-label': $_('route-frame-photo-saturation'), 'aria-valuetext': $_('route-frame-photo-saturation-value', { values: { value: design.photoSaturation ?? 50 } }) }} />
+                                        {#if photoPanMetrics.capable}
+                                            {#if outputMode === 'poster'}
+                                                <div class="photo-pan-actions">
+                                                    <Button
+                                                        variant={photoPanMode ? 'secondary' : 'outline'}
+                                                        size="sm"
+                                                        class={`photo-pan-btn ${photoPanMode ? 'chosen' : ''}`}
+                                                        data-testid="photo-pan-toggle"
+                                                        aria-pressed={photoPanMode}
+                                                        onclick={() => { photoPanMode = !photoPanMode; if (photoPanMode) waypointPickMode = false; }}
+                                                        disabled={exportState !== 'idle'}
+                                                    >
+                                                        <Move size={14} aria-hidden="true" />
+                                                        {$_(photoPanMode ? 'route-frame-photo-pan-cancel' : 'route-frame-photo-pan-toggle')}
+                                                    </Button>
+                                                    {#if Math.abs(design.photoOffsetX ?? 0) > 0.001 || Math.abs(design.photoOffsetY ?? 0) > 0.001}
+                                                        <Button variant="ghost" size="sm" class="photo-pan-reset" data-testid="photo-pan-reset" onclick={resetPhotoOffset} disabled={exportState !== 'idle'}>
+                                                            {$_('route-frame-photo-pan-reset')}
+                                                        </Button>
+                                                    {/if}
+                                                </div>
+                                            {/if}
+                                            {#if photoPanMetrics.canPanX}
+                                                {@const offsetXPercent = Math.round((design.photoOffsetX ?? 0) * 100)}
+                                                <div class="range-label"><Label for="photo-offset-x">{$_('route-frame-photo-position-x')}</Label><output for="photo-offset-x">{offsetXPercent > 0 ? `+${offsetXPercent}` : offsetXPercent}%</output></div>
+                                                <Slider type="single" min={-100} max={100} step={2} value={offsetXPercent} onValueChange={changePhotoOffsetX} disabled={exportState !== 'idle'} thumbProps={{ 'id': 'photo-offset-x', 'data-testid': 'photo-offset-x', 'aria-label': $_('route-frame-photo-position-x'), 'aria-valuetext': $_('route-frame-photo-position-x-value', { values: { value: offsetXPercent } }) }} />
+                                            {/if}
+                                            {#if photoPanMetrics.canPanY}
+                                                {@const offsetYPercent = Math.round((design.photoOffsetY ?? 0) * 100)}
+                                                <div class="range-label"><Label for="photo-offset-y">{$_('route-frame-photo-position-y')}</Label><output for="photo-offset-y">{offsetYPercent > 0 ? `+${offsetYPercent}` : offsetYPercent}%</output></div>
+                                                <Slider type="single" min={-100} max={100} step={2} value={offsetYPercent} onValueChange={changePhotoOffsetY} disabled={exportState !== 'idle'} thumbProps={{ 'id': 'photo-offset-y', 'data-testid': 'photo-offset-y', 'aria-label': $_('route-frame-photo-position-y'), 'aria-valuetext': $_('route-frame-photo-position-y-value', { values: { value: offsetYPercent } }) }} />
+                                            {/if}
+                                            {#if outputMode === 'poster'}
+                                                <p class="microcopy">{$_('route-frame-photo-pan-hint')}</p>
+                                            {/if}
+                                        {/if}
                                     </div>
                                 {/if}
                                 <p class="microcopy">{$_('route-frame-backdrop-blend-note')}</p>{#if photoError}<p class="error-note" role="alert">{$_('route-frame-error-photo')}</p>{/if}
@@ -1729,7 +2439,7 @@
                                         <Button variant="outline" size="sm" class="waypoint-action-btn" data-testid="waypoint-add" onclick={addWaypointAtSmartSpot} disabled={exportState !== 'idle'}>
                                             <Plus size={15} aria-hidden="true" />{$_('route-frame-waypoints-add-custom')}
                                         </Button>
-                                        <Button variant={waypointPickMode ? 'secondary' : 'outline'} size="sm" class={`waypoint-action-btn ${waypointPickMode ? 'chosen' : ''}`} data-testid="waypoint-pick-toggle" aria-pressed={waypointPickMode} onclick={() => { waypointPickMode = !waypointPickMode; if (waypointPickMode) showWaypoints = true; }} disabled={exportState !== 'idle'}>
+                                        <Button variant={waypointPickMode ? 'secondary' : 'outline'} size="sm" class={`waypoint-action-btn ${waypointPickMode ? 'chosen' : ''}`} data-testid="waypoint-pick-toggle" aria-pressed={waypointPickMode} onclick={() => { waypointPickMode = !waypointPickMode; if (waypointPickMode) { showWaypoints = true; photoPanMode = false; } }} disabled={exportState !== 'idle'}>
                                             <Crosshair size={15} aria-hidden="true" />{$_(waypointPickMode ? 'route-frame-waypoints-pick-cancel' : 'route-frame-waypoints-pick')}
                                         </Button>
                                     </div>
@@ -1863,6 +2573,7 @@
                                                                 step={1}
                                                                 value={Math.round(item.progress * 100)}
                                                                 onValueChange={(value) => slideWaypointProgress(item.id, value)}
+                                                                onValueCommit={(value) => slideWaypointProgress(item.id, value, true)}
                                                                 disabled={exportState !== 'idle'}
                                                                 thumbProps={{ 'data-testid': `waypoint-progress-${index}`, 'aria-label': $_('route-frame-waypoints-position') }}
                                                             />
@@ -1936,6 +2647,9 @@
                                                 <Badge variant="secondary" data-testid="difficulty-level-badge">{getFrameTypographyLabels(language).difficultyLevels[activeDifficultyLevel - 1]}</Badge>
                                                 {#if design.difficultyLevel}
                                                     <Button variant="ghost" size="sm" class="difficulty-auto-btn" data-testid="difficulty-auto-reset" onclick={() => { design.difficultyLevel = null; }} disabled={exportState !== 'idle'}>{$_('route-frame-difficulty-auto')}</Button>
+                                                {/if}
+                                                {#if design.difficultyPosition}
+                                                    <Button variant="ghost" size="sm" class="difficulty-auto-btn" data-testid="difficulty-pos-reset" onclick={() => { design.difficultyPosition = null; }} disabled={exportState !== 'idle'}>{$_('route-frame-difficulty-reset-pos')}</Button>
                                                 {/if}
                                             </div>
                                         </div>
@@ -2061,26 +2775,201 @@
                     {:else}
                         <PosterPreview
                             bind:this={posterPreview}
+                            bind:animationCanvas
+                            {animationActive}
                             src={fallbackImage}
                             alt={$_('route-frame-poster-alt')}
                             updating={previewLoading}
                             {language}
                             hudDragActive={hudActive}
                             routeDragActive={hudActive && !geoLocked}
+                            difficultyDragActive={Boolean(design.showDifficulty && difficultyBadgeMetrics)}
                             hudBounds={overlayDragBounds?.hud}
                             routeBounds={overlayDragBounds?.route}
+                            difficultyBounds={difficultyBadgeMetrics?.bounds}
                             routeScale={resolvedOverlay.routeBox.scale}
+                            photoPanCapable={photoPanMetrics.capable}
+                            {photoPanMode}
+                            photoPanRatioX={photoPanMetrics.panRatioX}
+                            photoPanRatioY={photoPanMetrics.panRatioY}
+                            photoOffsetX={design.photoOffsetX ?? 0}
+                            photoOffsetY={design.photoOffsetY ?? 0}
                             {waypointHandles}
                             {waypointPickMode}
                             snapWaypointAnchor={snapWaypointAnchorOnCanvas}
                             onHudMove={moveOverlayHud}
                             onRouteMove={moveOverlayRoute}
                             onRouteScale={scaleOverlayRoute}
+                            onDifficultyMove={moveDifficultyBadge}
+                            onPhotoPan={panPhotoBackground}
                             onWaypointLabelMove={moveWaypointLabel}
                             onWaypointAnchorMove={moveWaypointAnchor}
                             onWaypointPick={addWaypointFromCanvasPick}
                         />
                         {#if posterPreviewError}<div class="preview-error" role="alert"><p>{$_('route-frame-preview-error')}</p><Button variant="outline" onclick={retryPreview}>{$_('route-frame-preview-retry')}</Button></div>{/if}
+                    {/if}
+                    {#if outputMode === 'poster' && !animationActive && posterReady && !previewFailed}
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            class="animation-fab"
+                            data-testid="animation-toggle"
+                            onclick={openAnimationPreview}
+                            disabled={importing || photoImporting || exportState !== 'idle'}
+                        >
+                            <Play size={14} fill="currentColor" aria-hidden="true" />
+                            {$_('route-frame-animation-open')}
+                        </Button>
+                    {/if}
+                    {#if outputMode === 'poster' && animationActive}
+                        <div class="animation-bar" data-testid="animation-bar" role="region" aria-label={$_('route-frame-animation-open')}>
+                            <div class="animation-bar-top">
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    class="animation-icon-btn"
+                                    data-testid="animation-play-pause"
+                                    onclick={toggleAnimationPlayPause}
+                                    disabled={animationPreparing || animationBusy}
+                                    aria-label={$_(animationPlaying ? 'route-frame-animation-pause' : 'route-frame-animation-play')}
+                                >
+                                    {#if animationPlaying}<Pause size={16} aria-hidden="true" />{:else}<Play size={16} fill="currentColor" aria-hidden="true" />{/if}
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    class="animation-icon-btn"
+                                    data-testid="animation-replay"
+                                    onclick={replayAnimation}
+                                    disabled={animationPreparing || animationBusy}
+                                    aria-label={$_('route-frame-animation-replay')}
+                                >
+                                    <RotateCcw size={15} aria-hidden="true" />
+                                </Button>
+                                <input
+                                    type="range"
+                                    class="animation-scrubber"
+                                    data-testid="animation-scrubber"
+                                    min={0}
+                                    max={animationTotalDuration}
+                                    step={0.02}
+                                    value={animationElapsedSec}
+                                    aria-label={$_('route-frame-animation-scrub')}
+                                    oninput={(event) => scrubAnimation(Number(event.currentTarget.value))}
+                                    disabled={animationPreparing || animationBusy}
+                                />
+                                <span class="animation-time" data-testid="animation-time">
+                                    {animationElapsedSec.toFixed(1)}s / {animationTotalDuration.toFixed(1)}s
+                                </span>
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    class="animation-icon-btn"
+                                    data-testid="animation-close"
+                                    onclick={closeAnimationPreview}
+                                    aria-label={$_('route-frame-animation-close')}
+                                >
+                                    <X size={16} aria-hidden="true" />
+                                </Button>
+                            </div>
+                            <div class="animation-bar-bottom">
+                                <div class="animation-options">
+                                    <div class="animation-durations" role="group" aria-label={$_('route-frame-animation-duration')}>
+                                        {#each ANIMATION_DURATION_PRESETS as sec}
+                                            <button
+                                                type="button"
+                                                class="animation-chip"
+                                                class:chosen={animationDurationSec === sec}
+                                                data-testid={`animation-duration-${sec}`}
+                                                aria-pressed={animationDurationSec === sec}
+                                                onclick={() => setAnimationDuration(sec)}
+                                                disabled={animationBusy}
+                                            >{sec}s</button>
+                                        {/each}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        class="animation-chip"
+                                        class:chosen={animationShowPulse}
+                                        data-testid="animation-pulse-toggle"
+                                        aria-pressed={animationShowPulse}
+                                        onclick={() => { animationShowPulse = !animationShowPulse; }}
+                                        disabled={animationBusy}
+                                    >{$_('route-frame-animation-pulse')}</button>
+                                    {#if !hudActive && design.showStats}
+                                        <button
+                                            type="button"
+                                            class="animation-chip"
+                                            class:chosen={animationSyncElevation}
+                                            data-testid="animation-elevation-toggle"
+                                            aria-pressed={animationSyncElevation}
+                                            onclick={() => { animationSyncElevation = !animationSyncElevation; }}
+                                            disabled={animationBusy}
+                                        >{$_('route-frame-animation-elevation')}</button>
+                                    {/if}
+                                    {#if hudActive || design.showStats}
+                                        <button
+                                            type="button"
+                                            class="animation-chip"
+                                            class:chosen={animationSyncStats}
+                                            data-testid="animation-stats-toggle"
+                                            aria-pressed={animationSyncStats}
+                                            onclick={() => { animationSyncStats = !animationSyncStats; }}
+                                            disabled={animationBusy}
+                                        >{$_('route-frame-animation-stats')}</button>
+                                    {/if}
+                                </div>
+                                <div class="animation-exports">
+                                    {#if animationBusy}
+                                        <span class="animation-progress-text" data-testid="animation-export-progress" role="status">
+                                            <LoaderCircle size={14} class="loading-spinner" aria-hidden="true" />
+                                            {$_('route-frame-animation-exporting', { values: { percent: animationExportPercent } })}
+                                        </span>
+                                        <Button variant="outline" size="sm" class="animation-action-btn" data-testid="animation-export-cancel" onclick={cancelAnimationExport}>
+                                            {$_('route-frame-animation-cancel')}
+                                        </Button>
+                                    {:else}
+                                        <Button
+                                            size="sm"
+                                            class="animation-action-btn"
+                                            data-testid="export-animation-mp4"
+                                            onclick={() => exportAnimation('mp4')}
+                                            disabled={animationPreparing || posterExportDisabled}
+                                        >
+                                            <Film size={14} aria-hidden="true" />
+                                            {$_('route-frame-animation-export-mp4')}
+                                        </Button>
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            class="animation-action-btn"
+                                            data-testid="export-motion-photo"
+                                            onclick={() => exportAnimation('motion')}
+                                            disabled={animationPreparing || posterExportDisabled}
+                                        >
+                                            <Sparkles size={14} aria-hidden="true" />
+                                            {$_('route-frame-animation-export-motion')}
+                                        </Button>
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            class="animation-action-btn"
+                                            data-testid="export-ios-live-photo"
+                                            onclick={() => exportAnimation('ios-live')}
+                                            disabled={animationPreparing || posterExportDisabled}
+                                        >
+                                            <Sparkles size={14} aria-hidden="true" />
+                                            {$_('route-frame-animation-export-ios-live')}
+                                        </Button>
+                                    {/if}
+                                </div>
+                            </div>
+                            {#if animationPreparing}
+                                <p class="animation-status" role="status">{$_('route-frame-animation-preparing')}</p>
+                            {:else if animationNotice}
+                                <p class="animation-status" class:error={animationNotice === 'error' || animationNotice === 'motion-unsupported' || animationNotice === 'ios-live-unsupported'} data-testid="animation-notice" role="status">{$_(`route-frame-animation-${animationNotice}`)}</p>
+                            {/if}
+                        </div>
                     {/if}
                     {#if previewLoading}
                         <div class="preview-loading" data-testid="preview-loading" aria-hidden="true">
@@ -2351,6 +3240,38 @@
     .studio :global(.contour-status button) { height: auto; padding: 0; font-size: inherit; }
     .studio :global(.photo-controls) { display: flex; align-items: center; gap: 8px; }
     .studio :global(.photo-button) { flex: 1; }
+    .studio :global(.photo-pan-actions) { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .studio :global(.photo-pan-btn) { flex: 1; gap: 6px; height: 34px; font-size: 12px; }
+    .studio :global(.photo-pan-btn.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); box-shadow: 0 0 0 1px var(--ui-primary); }
+    .studio :global(.photo-pan-reset) { height: 34px; padding: 0 8px; font-size: 12px; color: #78716c; }
+    .studio :global(.track-photo-trigger-btn) { width: 100%; justify-content: space-between; gap: 8px; height: auto; min-height: 38px; margin-top: 8px; padding: 6px 10px; font-size: 12px; }
+    .studio :global(.track-photo-trigger-label) { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+    .studio :global(.track-photo-trigger-thumb) { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; flex-shrink: 0; border: 1px solid rgba(24, 24, 27, 0.14); }
+    .studio :global(.track-photo-trigger-badge) { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; font-size: 11px; }
+    .studio :global(.track-photo-dialog) { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 0; width: min(760px, calc(100vw - 32px)); max-width: none; max-height: min(740px, calc(100dvh - 32px)); padding: 0; overflow: hidden; border-radius: 18px; background: white; }
+    .studio :global(.track-photo-dialog-heading) { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+    .studio :global(.track-photo-dialog-toolbar) { padding: 12px 20px 10px; border-bottom: 1px solid var(--ui-border); background: #faf9f8; }
+    .studio :global(.track-photo-dialog-hint) { margin: 6px 0 0; }
+    .studio :global(.track-photo-dialog-toolbar > .track-photo-dialog-hint:first-child) { margin-top: 0; }
+    .studio :global(.track-photo-dialog-error) { margin: 6px 0 0; }
+    .studio :global(.track-photo-dialog-body) { min-height: 220px; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px 18px; }
+    .studio :global(.track-photo-grid) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .studio :global(.track-photo-card) { display: flex; flex-direction: column; padding: 0; border: 1.5px solid var(--ui-border); border-radius: 9px; background: white; overflow: hidden; cursor: pointer; text-align: left; transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease; }
+    .studio :global(.track-photo-card:hover:not(:disabled)) { border-color: var(--ui-primary); transform: translateY(-1px); box-shadow: 0 4px 12px rgba(28, 25, 23, 0.08); }
+    .studio :global(.track-photo-card.chosen) { border-color: var(--ui-primary); box-shadow: 0 0 0 1.5px var(--ui-primary); }
+    .studio :global(.track-photo-card.failed) { opacity: 0.72; }
+    .studio :global(.track-photo-card:disabled) { cursor: not-allowed; opacity: 0.6; }
+    .studio :global(.track-photo-thumb) { position: relative; display: block; width: 100%; aspect-ratio: 4 / 3; background: #e7e5e4; overflow: hidden; }
+    .studio :global(.track-photo-thumb.pending) { background: linear-gradient(90deg, #e7e5e4 25%, #f5f5f4 50%, #e7e5e4 75%); background-size: 200% 100%; animation: track-photo-shimmer 1.4s ease-in-out infinite; }
+    .studio :global(.track-photo-thumb img) { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .studio :global(.track-photo-fallback) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 100%; padding: 6px; color: #78716c; font-size: 11px; text-align: center; }
+    .studio :global(.track-photo-overlay) { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(24, 24, 27, 0.45); color: white; }
+    .studio :global(.track-photo-badge) { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 999px; background: var(--ui-primary); color: white; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28); }
+    .studio :global(.track-photo-label) { display: block; padding: 6px 8px; font-size: 11px; line-height: 1.3; color: #44403c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .studio :global(.track-photo-card.chosen .track-photo-label) { color: var(--ui-primary-text); font-weight: 600; background: var(--ui-primary-soft); }
+    .studio :global(.track-photo-more) { width: 100%; margin-top: 14px; height: 34px; font-size: 12px; color: #57534e; }
+    .studio :global(.track-photo-dialog-footer) { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--ui-border); background: white; }
+    @keyframes track-photo-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
     .studio :global(.microcopy) { color: #a8a29e; font-size: 11px; line-height: 1.75; margin: 8px 0 0; }
     .studio :global(.error-note) { color: #b35e43; font-size: 12px; margin: 9px 0 0; }
     .studio :global(.export-area) { padding: 18px 24px 16px; border-top: 1px solid var(--ui-border); background: #fffffffa; z-index: 10; }
@@ -2370,6 +3291,25 @@
     .studio :global(.preview-loading) { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 24px; pointer-events: none; }
     .studio :global(.preview-loading-content) { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 100%; padding: 20px 24px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-background); color: var(--ui-foreground); box-shadow: 0 8px 32px #29252414; text-align: center; font-size: 13px; line-height: 1.6; }
     .studio :global(.preview-loading-content svg) { color: var(--ui-primary-text); }
+    .studio :global(.animation-fab) { position: absolute; top: 18px; right: 18px; z-index: 6; gap: 6px; height: 34px; padding: 0 13px; border-radius: 999px; background: rgba(255, 255, 255, 0.92); color: #292524; border: 1px solid rgba(41, 37, 36, 0.12); box-shadow: 0 4px 14px rgba(28, 25, 23, 0.12); backdrop-filter: blur(8px); font-size: 12px; font-weight: 600; }
+    .studio :global(.animation-fab:hover:not(:disabled)) { background: white; color: var(--ui-primary-text); border-color: var(--ui-primary); }
+    .studio :global(.animation-bar) { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 8; width: min(780px, calc(100% - 28px)); padding: 10px 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(41, 37, 36, 0.12); box-shadow: 0 10px 30px rgba(28, 25, 23, 0.18); backdrop-filter: blur(12px); display: grid; gap: 8px; }
+    .studio :global(.animation-bar-top) { display: flex; align-items: center; gap: 6px; }
+    .studio :global(.animation-icon-btn) { width: 30px; height: 30px; flex-shrink: 0; color: #292524; }
+    .studio :global(.animation-scrubber) { flex: 1; min-width: 80px; accent-color: var(--ui-primary); cursor: pointer; }
+    .studio :global(.animation-time) { flex-shrink: 0; font-size: 11px; color: #57534e; font-variant-numeric: tabular-nums; min-width: 68px; text-align: right; }
+    .studio :global(.animation-bar-bottom) { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .studio :global(.animation-options) { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .studio :global(.animation-durations) { display: inline-flex; align-items: center; gap: 4px; }
+    .studio :global(.animation-chip) { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--ui-border); background: white; color: #57534e; font-size: 11px; font-weight: 500; cursor: pointer; transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease; }
+    .studio :global(.animation-chip:hover:not(:disabled)) { border-color: var(--ui-primary); color: var(--ui-primary-text); }
+    .studio :global(.animation-chip.chosen) { border-color: var(--ui-primary); background: var(--ui-primary-soft); color: var(--ui-primary-text); font-weight: 600; }
+    .studio :global(.animation-chip:disabled) { opacity: 0.5; cursor: not-allowed; }
+    .studio :global(.animation-exports) { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .studio :global(.animation-action-btn) { height: 30px; padding: 0 11px; gap: 5px; font-size: 12px; border-radius: 8px; }
+    .studio :global(.animation-progress-text) { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ui-primary-text); font-weight: 500; font-variant-numeric: tabular-nums; }
+    .studio :global(.animation-status) { margin: 0; font-size: 11px; color: #577545; text-align: center; }
+    .studio :global(.animation-status.error) { color: #b45a40; }
     .studio :global(.loading-spinner) { flex-shrink: 0; animation: loading-spin 0.85s linear infinite; }
     @keyframes loading-spin { to { transform: rotate(360deg); } }
     .studio :global(.preview-error) { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; color: #986b3a; }
@@ -2439,6 +3379,10 @@
         .studio :global(.theme-picker-body) { padding: 14px 16px 18px; }
         .studio :global(.theme-picker-options) { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
         .studio :global(.theme-picker .theme-preview) { height: 56px; }
+        .studio :global(.track-photo-dialog-toolbar) { padding: 10px 14px 8px; }
+        .studio :global(.track-photo-dialog-body) { padding: 12px 14px 14px; }
+        .studio :global(.track-photo-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .studio :global(.track-photo-dialog-footer) { padding: 10px 14px; }
         .studio :global(.mobile-settings-sheet .track-summary dt) { font-size: 12px; }
         .studio :global(.mobile-settings-sheet .track-summary dd) { font-size: 18px; }
         .studio :global(.mobile-settings-sheet .track-name strong) { font-size: 14px; }
@@ -2447,6 +3391,8 @@
         .studio :global(.mobile-settings-sheet .point-count) { font-size: 12px; }
         .studio :global(.mobile-settings-sheet .map-style-button), .studio :global(.mobile-settings-sheet .finish-button) { min-height: 44px; font-size: 13px; }
         .studio :global(.mobile-settings-sheet [data-slot='toggle-group-item']) { min-height: 44px; padding: 8px 14px; font-size: 13px; }
+        .studio :global(.animation-fab) { top: calc(62px + env(safe-area-inset-top)); right: 12px; }
+        .studio :global(.animation-bar) { bottom: calc(88px + env(safe-area-inset-bottom)); padding: 9px 11px; }
         .studio :global(.mobile-settings-sheet .ratio-preset) { min-height: 102px; padding: 12px 4px 10px; gap: 5px; }
         .studio :global(.mobile-settings-sheet .ratio-preset small) { font-size: 12px; }
         .studio :global(.mobile-settings-sheet .toggle-row) { min-height: 52px; }

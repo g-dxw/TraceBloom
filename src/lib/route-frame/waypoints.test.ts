@@ -13,6 +13,7 @@ import {
     sampleTrackAtProgress,
     snapGeoPointToTrack,
     snapNormalizedPointToTrack,
+    sortWaypointsAlongTrack,
 } from './waypoints';
 import type { FrameDesign, FrameWaypoint } from './types';
 
@@ -174,15 +175,15 @@ describe('track-anchored waypoints', () => {
         expect(low).not.toBeNull();
 
         const defaults = createInitialTrackWaypoints(track, layout, 'zh');
-        expect(defaults.map((item) => item.kind)).toEqual(['start', 'end', 'peak']);
+        expect(defaults.map((item) => item.kind)).toEqual(['start', 'peak', 'end']);
         expect(defaults[0].name).toBe('');
-        expect(defaults[1].name).toBe('');
-        expect(defaults[2].name).toBe('最高点');
+        expect(defaults[1].name).toBe('最高点');
+        expect(defaults[2].name).toBe('');
 
         const geos = getAllWaypointScreenGeometries(defaults, layout, 1.6);
         expect(geos[0].hasLabel).toBe(false);
-        expect(geos[1].hasLabel).toBe(false);
-        expect(geos[2].hasLabel).toBe(true);
+        expect(geos[1].hasLabel).toBe(true);
+        expect(geos[2].hasLabel).toBe(false);
         expect(geos[0].draggableAnchor).toBe(false);
 
         const defaultRender = createMockCanvas();
@@ -247,9 +248,9 @@ describe('track-anchored waypoints', () => {
         expect(parsed.waypoints?.map((w) => w.name)).toEqual(['北台顶', '风景', '东台·望海寺']);
 
         const layout = getPosterLayout(parsed, '2:3', 'classic', true, 'stacked');
-        // Default import only adds start + end + peak; file waypoints are NOT auto-dumped onto the canvas.
+        // Default import only adds start + peak + end sorted along the track; file waypoints are NOT auto-dumped onto the canvas.
         const initial = createInitialTrackWaypoints(parsed, layout, 'zh');
-        expect(initial.map((w) => w.kind)).toEqual(['start', 'end', 'peak']);
+        expect(initial.map((w) => w.kind)).toEqual(['start', 'peak', 'end']);
         expect(initial.some((w) => w.source === 'file')).toBe(false);
 
         // Candidates for the picker are sorted along the route from start to finish.
@@ -263,5 +264,19 @@ describe('track-anchored waypoints', () => {
         expect(picked.source).toBe('file');
         expect(picked.fileKey).toBe(candidates[2].key);
         expect(picked.elevation).toBe(3061);
+    });
+
+    it('sorts waypoints strictly along track progress with start first and end last regardless of insertion order', () => {
+        const make = (id: string, kind: FrameWaypoint['kind'], progress: number): FrameWaypoint => ({
+            id, kind, name: id, lat: 0, lon: 0, elevation: null, progress, labelOffsetX: 0, labelOffsetY: 0,
+        });
+        const sorted = sortWaypointsAlongTrack([
+            make('end', 'end', 1),
+            make('late', 'custom', 0.8),
+            make('peak', 'peak', 0.55),
+            make('early', 'custom', 0.2),
+            make('start', 'start', 0),
+        ]);
+        expect(sorted.map((w) => w.id)).toEqual(['start', 'early', 'peak', 'late', 'end']);
     });
 });

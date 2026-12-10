@@ -434,7 +434,25 @@ export function createBuiltinWaypoint(
     };
 }
 
-/** Build the default built-in waypoints (start + end + peak by default). Embedded file waypoints stay opt-in via the picker. */
+function waypointTrackOrderKey(waypoint: Pick<FrameWaypoint, 'kind' | 'progress'>): number {
+    if (waypoint.kind === 'start') return -1;
+    if (waypoint.kind === 'end') return 2;
+    return Number.isFinite(waypoint.progress) ? waypoint.progress : 0;
+}
+
+/** Sort waypoints strictly along the route from start to finish (preserving order on ties). */
+export function sortWaypointsAlongTrack(waypoints: readonly FrameWaypoint[]): FrameWaypoint[] {
+    return waypoints
+        .map((item, index) => ({ item, index }))
+        .sort((a, b) => {
+            const diff = waypointTrackOrderKey(a.item) - waypointTrackOrderKey(b.item);
+            if (Math.abs(diff) > 1e-9) return diff;
+            return a.index - b.index;
+        })
+        .map((entry) => entry.item);
+}
+
+/** Build the default built-in waypoints (start + end + peak by default), sorted along the route. Embedded file waypoints stay opt-in via the picker. */
 export function createInitialTrackWaypoints(
     track: FrameTrack,
     layout: FrameLayout,
@@ -457,7 +475,7 @@ export function createInitialTrackWaypoints(
         });
         results.push(wpt);
     }
-    return results;
+    return sortWaypointsAlongTrack(results);
 }
 
 /** Build a single snapped waypoint from an embedded GPX/KML waypoint candidate. */
@@ -517,7 +535,7 @@ export function createWaypointsFromTrack(
         });
         results.push(wpt);
     }
-    return results;
+    return sortWaypointsAlongTrack(results);
 }
 
 function estimateTextWidth(text: string, fontSize: number, context?: CanvasRenderingContext2D): number {
@@ -709,6 +727,12 @@ function drawEndpointBadge(
     context.restore();
 }
 
+export interface WaypointRevealState {
+    alpha: number;
+    scale: number;
+    lineProgress: number;
+}
+
 /** Render track-anchored waypoint markers (green start, red end, peak/low/custom dots), leader lines, and callout badges. */
 export function drawRouteWaypoints(
     context: CanvasRenderingContext2D,
@@ -721,6 +745,8 @@ export function drawRouteWaypoints(
         language?: 'zh' | 'en';
         /** When specified, resolves anchor positions for all waypoints but renders only this one. */
         onlyWaypointId?: string;
+        /** Optional per-waypoint animation state; returning null hides the waypoint until reached. */
+        waypointReveal?: (waypointId: string) => WaypointRevealState | null;
     } = {},
 ): void {
     if (design.showWaypoints === false || !design.waypoints?.length) return;
@@ -749,16 +775,28 @@ export function drawRouteWaypoints(
 
     for (const geo of geometries) {
         if (options.onlyWaypointId && geo.id !== options.onlyWaypointId) continue;
+        const reveal = options.waypointReveal ? options.waypointReveal(geo.id) : undefined;
+        if (reveal === null) continue;
+        const revealAlpha = reveal ? clamp(reveal.alpha, 0, 1) : 1;
+        const revealScale = reveal ? Math.max(0.05, reveal.scale) : 1;
+        const revealLine = reveal ? clamp(reveal.lineProgress, 0, 1) : 1;
+        if (revealAlpha <= 0.005) continue;
+
         const dotColor = geo.kind === 'custom' ? defaultAccent : WAYPOINT_KIND_COLORS[geo.kind];
 
+        context.save();
+        if (revealAlpha < 1) context.globalAlpha *= revealAlpha;
+
         // 1. Leader line (only when this waypoint displays a callout label)
-        if (geo.hasLabel) {
+        if (geo.hasLabel && revealLine > 0.01) {
             const lineLen = Math.hypot(geo.connectorEndX - geo.anchorX, geo.connectorEndY - geo.anchorY);
             if (lineLen > 1.2 * scale) {
+                const endX = geo.anchorX + (geo.connectorEndX - geo.anchorX) * revealLine;
+                const endY = geo.anchorY + (geo.connectorEndY - geo.anchorY) * revealLine;
                 context.save();
                 context.beginPath();
                 context.moveTo(geo.anchorX, geo.anchorY);
-                context.lineTo(geo.connectorEndX, geo.connectorEndY);
+                context.lineTo(endX, endY);
                 context.strokeStyle = lineCasing;
                 context.lineWidth = 0.95 * scale;
                 context.stroke();
@@ -770,6 +808,12 @@ export function drawRouteWaypoints(
         }
 
         // 2. Anchor marker right on the track point
+        context.save();
+        if (Math.abs(revealScale - 1) > 0.001) {
+            context.translate(geo.anchorX, geo.anchorY);
+            context.scale(revealScale, revealScale);
+            context.translate(-geo.anchorX, -geo.anchorY);
+        }
         if (geo.kind === 'start' || geo.kind === 'end') {
             drawEndpointBadge(
                 context,
@@ -800,10 +844,20 @@ export function drawRouteWaypoints(
             context.fill();
             context.restore();
         }
+        context.restore();
 
-        if (!geo.hasLabel) continue;
+        if (!geo.hasLabel) {
+            context.restore();
+            continue;
+        }
 
         // 3. Callout label pill
+        context.save();
+        if (Math.abs(revealScale - 1) > 0.001) {
+            context.translate(geo.labelCenterX, geo.labelCenterY);
+            context.scale(revealScale, revealScale);
+            context.translate(-geo.labelCenterX, -geo.labelCenterY);
+        }
         const radius = geo.pillHeight / 2;
         context.save();
         context.shadowColor = 'rgba(0, 0, 0, 0.20)';
@@ -861,6 +915,8 @@ export function drawRouteWaypoints(
             context.fillStyle = eleColor;
             context.fillText(geo.elevationText, geo.pillX + padX + renderedTitleWidth + gap, textCenterY + 0.1 * scale);
         }
+        context.restore();
+        context.restore();
         context.restore();
     }
 

@@ -34,13 +34,15 @@ describe('native public link imports', () => {
         expect(parse2buluTrackLink(`分享 ${LINK}&utm_source=wechat`)).toBe(LINK);
         expect(parse2buluTrackLink('http://2bulu.com/share/share_track.htm?track%49d=abc%2B123%3D#route'))
             .toBe('https://2bulu.com/share/share_track.htm?trackId=abc%2B123%3D');
+        expect(parse2buluTrackLink('https://2bulu.com/track/track_detail.htm?trackId=abc+def'))
+            .toBe('https://2bulu.com/track/track_detail.htm?trackId=abc%2Bdef');
         for (const invalid of [
             'https://2bulu.com@evil.example/track/t-1.htm',
             'https://2bulu.com:8080/track/t-1.htm',
             'https://2bulu.com/track/../track/track_detail.htm?trackId=1',
             'https://2bulu.com\\@evil.example/track/t-1.htm',
             'https://2bulu.com/track/track_detail.htm?trackId=1&track%49d=2',
-            'https://2bulu.com/track/track_detail.htm?trackId=abc+def',
+            'https://2bulu.com/track/track_detail.htm?trackId=abc%20def',
         ]) expect(parse2buluTrackLink(invalid)).toBeNull();
     });
 

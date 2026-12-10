@@ -9,6 +9,8 @@ describe('2bulu public track links', () => {
             .toBe('https://2bulu.com/share/share_track.htm?trackId=abc%2F123%3D%3D');
         expect(parse2buluTrackLink('https://example.org/ https://2bulu.com/track/track_detail_app.htm?trackIdStr=x%2By%3D'))
             .toBe('https://2bulu.com/track/track_detail_app.htm?trackIdStr=x%2By%3D');
+        expect(parse2buluTrackLink('https://www.2bulu.com/share/share_track.htm?trackId=HlH%2F+ivx7aPp%2FR2KBg5Tzw%3D%3D'))
+            .toBe('https://www.2bulu.com/share/share_track.htm?trackId=HlH%2F%2Bivx7aPp%2FR2KBg5Tzw%3D%3D');
         expect(parse2buluTrackLink('https://2bulu.com/track/t-123456.htm?utm_source=app')).toBe('https://2bulu.com/track/t-123456.htm');
     });
 

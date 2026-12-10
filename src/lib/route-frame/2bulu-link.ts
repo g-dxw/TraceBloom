@@ -26,7 +26,8 @@ export function parse2buluTrackLink(input: string): string | null {
                 try { key = decodeURIComponent(rawKey.replace(/\+/g, ' ')); }
                 catch { continue; }
                 if (key !== 'trackId' && key !== 'trackIdStr') continue;
-                const value = decodeURIComponent((delimiter < 0 ? '' : entry.slice(delimiter + 1)).replace(/\+/g, ' '));
+                // Base64 trackId/trackIdStr values can contain literal '+' characters; do not turn them into spaces.
+                const value = decodeURIComponent(delimiter < 0 ? '' : entry.slice(delimiter + 1));
                 values.set(key, [...(values.get(key) ?? []), value]);
             }
             const ids: string[] = [];

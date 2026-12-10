@@ -1,6 +1,22 @@
 import { getFrameTypographyLabels } from '$lib/i18n/route-frame-typography';
 import { elevationColorAt, extractOverlayMilestones, type ResolvedOverlayOptions } from './overlay';
-import type { FrameDesign, FrameLayout, FrameOverlayElevationPalette, FramePalette, FrameTrack } from './types';
+import type { FrameDesign, FrameLayout, FrameOverlayElevationPalette, FramePalette, FramePoint, FrameTrack } from './types';
+
+export interface OverlayMarkerRevealState {
+    alpha: number;
+    scale: number;
+}
+
+export interface OutdoorOverlayRouteAnimation {
+    /** Full-track endpoints so loop separation & collision avoidance stay stable across animated frames. */
+    fullStart?: FramePoint;
+    fullEnd?: FramePoint;
+    /** Optional per-milestone reveal state (`progress` in 0..1 along the full track). */
+    milestoneReveal?: (milestone: { km: number; progress: number }) => OverlayMarkerRevealState | null;
+    /** Optional reveal states for start and end badges when `showEndpoints` is enabled. */
+    startReveal?: OverlayMarkerRevealState | null;
+    endReveal?: OverlayMarkerRevealState | null;
+}
 
 const OVERLAY_SANS_FONT = '"PingFang SC", "Helvetica Neue", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif';
 
@@ -164,6 +180,30 @@ function drawTeardropPin(
     context.restore();
 }
 
+function withMarkerReveal(
+    context: CanvasRenderingContext2D,
+    anchorX: number,
+    anchorY: number,
+    reveal: OverlayMarkerRevealState | null | undefined,
+    draw: () => void,
+): void {
+    if (reveal === null) return;
+    if (!reveal) {
+        draw();
+        return;
+    }
+    if (reveal.alpha <= 0.01) return;
+    context.save();
+    context.globalAlpha *= Math.min(1, Math.max(0, reveal.alpha));
+    if (Math.abs(reveal.scale - 1) > 0.002) {
+        context.translate(anchorX, anchorY);
+        context.scale(reveal.scale, reveal.scale);
+        context.translate(-anchorX, -anchorY);
+    }
+    draw();
+    context.restore();
+}
+
 /** Render elevation-coloured outdoor route with halo, endpoints, and milestone markers. */
 export function drawOutdoorOverlayRoute(
     context: CanvasRenderingContext2D,
@@ -173,6 +213,7 @@ export function drawOutdoorOverlayRoute(
     palette: FramePalette,
     options: ResolvedOverlayOptions,
     language: 'zh' | 'en' = 'zh',
+    animation?: OutdoorOverlayRouteAnimation,
 ): void {
     const sourceSegments = (track.displaySegments ?? track.segments).filter((segment) => segment.length >= 2);
     if (!sourceSegments.length) return;
@@ -277,8 +318,8 @@ export function drawOutdoorOverlayRoute(
     const badgeRadius = Math.max(2.9 * scale, haloWidth * 1.9) * Math.max(0.85, boxScaleFactor);
     const firstSegment = projectedSegments[0];
     const lastSegment = projectedSegments[projectedSegments.length - 1];
-    const rawStart = firstSegment[0];
-    const rawEnd = lastSegment[lastSegment.length - 1];
+    const rawStart = animation?.fullStart ? layout.project(animation.fullStart) : firstSegment[0];
+    const rawEnd = animation?.fullEnd ? layout.project(animation.fullEnd) : lastSegment[lastSegment.length - 1];
     let startPos = { x: rawStart.x, y: rawStart.y };
     let endPos = { x: rawEnd.x, y: rawEnd.y };
 
@@ -295,13 +336,14 @@ export function drawOutdoorOverlayRoute(
     }
 
     // Compute visible milestones with screen-space collision avoidance
-    const visibleMilestones: Array<{ x: number; y: number; label: string }> = [];
+    const visibleMilestones: Array<{ x: number; y: number; label: string; km: number; progress: number }> = [];
     const circleMilestoneRadius = badgeRadius * 0.92;
     if (options.markerStyle !== 'none') {
         const markerRadius = options.markerStyle === 'pin-arrows'
             ? Math.max(3.3 * scale, routeWidth * 1.48)
             : circleMilestoneRadius;
         const minSpacing = markerRadius * 2.45;
+        const totalKm = Number.isFinite(track.distanceKm) && track.distanceKm > 0 ? track.distanceKm : 0;
         for (const milestone of extractOverlayMilestones(track)) {
             const p = layout.project(milestone);
             const collisionAnchor = options.markerStyle === 'pin-arrows'
@@ -309,7 +351,8 @@ export function drawOutdoorOverlayRoute(
                 : { x: p.x, y: p.y };
             const collides = occupied.some((item) => Math.hypot(collisionAnchor.x - item.x, collisionAnchor.y - item.y) < item.r + minSpacing * 0.55);
             if (collides) continue;
-            visibleMilestones.push({ x: p.x, y: p.y, label: milestone.label });
+            const progress = totalKm > 0 ? Math.min(1, Math.max(0, milestone.km / totalKm)) : 1;
+            visibleMilestones.push({ x: p.x, y: p.y, label: milestone.label, km: milestone.km, progress });
             occupied.push({ x: collisionAnchor.x, y: collisionAnchor.y, r: markerRadius * 1.15 });
         }
     }
@@ -319,23 +362,33 @@ export function drawOutdoorOverlayRoute(
         drawDirectionChevrons(context, projectedSegments, scale, routeWidth, occupied);
     }
 
-    // Pass 4: milestone markers (circle vs teardrop pin)
+    // Pass 4: milestone markers (circle vs teardrop pin), revealing progressively during animation
     if (options.markerStyle === 'circle') {
         for (const marker of visibleMilestones) {
-            drawCircularBadge(context, marker.x, marker.y, marker.label, '#232830', circleMilestoneRadius, scale);
+            const reveal = animation?.milestoneReveal?.({ km: marker.km, progress: marker.progress });
+            withMarkerReveal(context, marker.x, marker.y, reveal, () => {
+                drawCircularBadge(context, marker.x, marker.y, marker.label, '#232830', circleMilestoneRadius, scale);
+            });
         }
     } else if (options.markerStyle === 'pin-arrows') {
         const headRadius = Math.max(3.3 * scale, routeWidth * 1.48);
         for (const marker of visibleMilestones) {
-            drawTeardropPin(context, marker.x, marker.y, marker.label, headRadius, scale);
+            const reveal = animation?.milestoneReveal?.({ km: marker.km, progress: marker.progress });
+            withMarkerReveal(context, marker.x, marker.y, reveal, () => {
+                drawTeardropPin(context, marker.x, marker.y, marker.label, headRadius, scale);
+            });
         }
     }
 
     // Pass 5: start and end badges on top
     if (options.showEndpoints) {
         const labels = getFrameTypographyLabels(language);
-        drawCircularBadge(context, startPos.x, startPos.y, labels.startBadge, '#37C63D', badgeRadius, scale);
-        drawCircularBadge(context, endPos.x, endPos.y, labels.endBadge, '#E53531', badgeRadius, scale);
+        withMarkerReveal(context, startPos.x, startPos.y, animation?.startReveal, () => {
+            drawCircularBadge(context, startPos.x, startPos.y, labels.startBadge, '#37C63D', badgeRadius, scale);
+        });
+        withMarkerReveal(context, endPos.x, endPos.y, animation?.endReveal, () => {
+            drawCircularBadge(context, endPos.x, endPos.y, labels.endBadge, '#E53531', badgeRadius, scale);
+        });
     }
 
     context.restore();

@@ -2,7 +2,8 @@ import { DOMParser, type Element as XmlElement } from '@xmldom/xmldom';
 import gulangyuDefault from './gulangyu-default.json';
 import { computeFrameTrackStatistics } from './metrics';
 import { getFramePosterCanvasLayout } from './canvas';
-import type { FrameComposition, FrameLayout, FramePoint, FramePosterRatio, FrameSize, FrameTrack, FrameTrackWaypoint } from './types';
+import { extractGpxTrackPhotos, extractKmlTrackPhotos } from './track-photos';
+import type { FrameComposition, FrameLayout, FramePoint, FramePosterRatio, FrameSize, FrameTrack, FrameTrackPhoto, FrameTrackWaypoint } from './types';
 
 const MAX_POINTS = 50_000;
 const EARTH_RADIUS_M = 6_371_008.8;
@@ -146,6 +147,7 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
     let name = fallbackName;
     const measurements: FileMeasurements = {};
     const rawWaypoints: FrameTrackWaypoint[] = [];
+    let extractedPhotos: FrameTrackPhoto[] = [];
     const addRawWaypoint = (wptName: string, latText: string | null, lonText: string | null, eleText: string) => {
         const cleaned = wptName.trim().slice(0, 40);
         if (!cleaned) return;
@@ -216,6 +218,7 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
         for (const wpt of children(root, 'wpt')) {
             addRawWaypoint(textOf(child(wpt, 'name')), wpt.getAttribute('lat'), wpt.getAttribute('lon'), textOf(child(wpt, 'ele')));
         }
+        extractedPhotos = extractGpxTrackPhotos(root);
     } else if (root.localName === 'TrainingCenterDatabase') {
         // Select schema paths explicitly. Courses may coexist with Activities;
         // extension elements with matching local names are not activity records.
@@ -337,11 +340,16 @@ export function parseFrameTrack(source: string, fileName: string): FrameTrack {
         if (documents.length === 1 && !children(root, 'Folder').length && !children(root, 'Placemark').length) {
             Object.assign(measurements, tbuluMeasurements(documents[0]));
         }
+        extractedPhotos = extractKmlTrackPhotos(root).photos;
     } else {
         throw new Error('FRAME_UNSUPPORTED_FORMAT');
     }
     const built = { ...buildTrack(name, segments), ...measurements };
-    return rawWaypoints.length ? { ...built, waypoints: rawWaypoints } : built;
+    return {
+        ...built,
+        ...(rawWaypoints.length ? { waypoints: rawWaypoints } : {}),
+        ...(extractedPhotos.length ? { photos: extractedPhotos } : {}),
+    };
 }
 
 /** User-selected Gulangyu activity, prepared once so the default needs no DEM request. */

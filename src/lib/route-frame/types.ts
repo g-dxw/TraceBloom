@@ -70,6 +70,13 @@ export interface FrameOverlayHudPosition {
     scale?: number;
 }
 
+export interface FrameDifficultyPosition {
+    /** Normalized top-left X (0..1) within the poster width. */
+    x: number;
+    /** Normalized top-left Y (0..1) within the poster height. */
+    y: number;
+}
+
 export interface FrameOverlayOptions {
     preset?: FrameOverlayPreset;
     inkMode?: FrameInkMode;
@@ -112,6 +119,35 @@ export interface FrameTrackWaypoint {
     elevation: number | null;
 }
 
+export type FrameTrackPhotoSource =
+    | 'gpx-wpt'
+    | 'gpx-trkpt'
+    | 'gpx-rtept'
+    | 'gpx-metadata'
+    | 'kml-placemark'
+    | 'kmz-embedded';
+
+export interface FrameTrackPhoto {
+    /** Stable deduplicated identifier for UI selection state. */
+    id: string;
+    /** Normalized image URL (https://..., http://..., or data:image/... for embedded KMZ photos). */
+    url: string;
+    /** Optional human-readable waypoint/placemark name. */
+    title?: string;
+    /** Optional cleaned note or description text (stripped of HTML and raw URLs). */
+    caption?: string;
+    /** Optional capture timestamp in UTC milliseconds. */
+    time?: number | null;
+    /** Optional geographic coordinates from the source waypoint/placemark. */
+    lat?: number;
+    lon?: number;
+    elevation?: number | null;
+    /** 1-based discovery order index within the imported track. */
+    index: number;
+    /** Origin element where this photo reference was found. */
+    source: FrameTrackPhotoSource;
+}
+
 export type FrameWaypointKind = 'start' | 'end' | 'peak' | 'low' | 'custom';
 
 export interface FrameWaypoint {
@@ -148,6 +184,8 @@ export interface FrameTrack {
     displayPointCount?: number;
     /** Optional named waypoints imported from GPX <wpt> or KML <Point> placemarks. */
     waypoints?: FrameTrackWaypoint[];
+    /** Optional photo references extracted from GPX/KML/KMZ waypoints, markers or descriptions. */
+    photos?: FrameTrackPhoto[];
     distanceKm: number;
     distanceSource?: 'file' | 'coordinates';
     ascentM: number | null;
@@ -186,6 +224,8 @@ export interface FrameDesign {
     showDifficulty?: boolean;
     /** Optional manual difficulty star override (1..5); omitted/null uses the auto-calculated intensity tier. */
     difficultyLevel?: 1 | 2 | 3 | 4 | 5 | null;
+    /** Optional normalized top-left placement of the difficulty badge; omitted/null uses the default top-right corner. */
+    difficultyPosition?: FrameDifficultyPosition | null;
     /** Shared selectable statistics displayed in both editorial and outdoor-overlay modes. */
     visibleStats?: FrameStatId[];
     showMap: boolean;
@@ -217,6 +257,10 @@ export interface FrameDesign {
     /** Artistic terrain relief from 1 to 5; omitted designs use 3. */
     terrain3dStrength?: number;
     photoDataUrl: string | null;
+    /** Photo horizontal crop offset when wider than canvas (-1 = right edge, 0 = center, 1 = left edge). */
+    photoOffsetX?: number;
+    /** Photo vertical crop offset when taller than canvas (-1 = bottom edge, 0 = center, 1 = top edge). */
+    photoOffsetY?: number;
     /** Photo colour saturation: 0 = grayscale, 100 = original, up to 120; defaults to 50. */
     photoSaturation?: number;
     /** Photo opacity over the theme paper, from 0 to 100; defaults to 50. */
@@ -301,6 +345,10 @@ export interface FramePosterOptions {
     includeRoute?: boolean;
     /** Omit text, charts and credits when a frame prints them on its front glass. */
     includeTypography?: boolean;
+    /** Omit only the elevation curve fill/stroke (for animated elevation sync). Defaults to true. */
+    includeElevationCurve?: boolean;
+    /** Omit dynamic stats numbers in typography/HUD (for live-counting animation). Defaults to true. */
+    includeStats?: boolean;
     pixelRatio?: number;
     /** Requested long-edge pixels for a ratio poster export; physical frames ignore it. */
     outputLongEdge?: number;
