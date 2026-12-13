@@ -17,7 +17,7 @@ import { drawFrameElevationProgress, drawFrameStatsProgress, getFramePalette, re
 import { drawOutdoorOverlayRoute, type OverlayMarkerRevealState } from './route-overlay';
 import { frameDistanceMeters, getFrameDisplayDurationSeconds, getFrameLayout, getPosterLayout } from './track';
 import { drawRouteWaypoints, type WaypointRevealState } from './waypoints';
-import type { FrameDesign, FrameLayout, FramePalette, FramePoint, FrameStatId, FrameTrack, FrameWaypoint } from './types';
+import type { FrameDesign, FrameLayout, FramePalette, FramePoint, FramePosterOptions, FrameStatId, FrameTrack, FrameWaypoint } from './types';
 
 export const ANIMATION_DURATION_PRESETS = [1.5, 2, 3] as const;
 export const DEFAULT_ANIMATION_DURATION_SEC = 2;
@@ -635,6 +635,7 @@ export async function prepareFrameAnimationScene(
         syncElevation?: boolean;
         syncStats?: boolean;
         signal?: AbortSignal;
+        onMapStatus?: FramePosterOptions['onMapStatus'];
     } = {},
 ): Promise<FrameAnimationScene> {
     const language = options.language ?? 'zh';
@@ -671,6 +672,7 @@ export async function prepareFrameAnimationScene(
         outputLongEdge: Math.max(width, height),
         language,
         signal: options.signal,
+        onMapStatus: options.onMapStatus,
     });
 
     // Ensure exact even dimensions on the cached base canvas

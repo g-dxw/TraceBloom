@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { brotliDecompressSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 
@@ -63,6 +64,7 @@ assert.equal(typeof pageDefinition?.onLoad, 'function');
 const page = { ...pageDefinition, data: structuredClone(pageDefinition.data), setData(values, callback) { Object.assign(this.data, values); callback?.(); } };
 assert.equal(page.data.sheetOpen, false, 'The editor must start with its drawers closed.');
 page.onLoad();
+page.onShow();
 assert.equal(page.data.isSample, true);
 assert.equal(page.data.sheetOpen, false, 'Loading the sample must leave the canvas unobstructed.');
 assert.equal(page._session.design.posterRatio, '2:3');
@@ -162,7 +164,7 @@ function assertPosterContained(label) {
     assert(Math.abs(data.previewHeight / data.previewWidth - posterHeight / posterWidth) <= pixelTolerance, `${label}: contain must preserve the selected poster ratio within whole-pixel rounding.`);
     assert(data.previewX >= 0 && data.previewX + data.previewWidth <= windowInfo.windowWidth, `${label}: the poster must fit horizontally.`);
     assert(data.previewY >= data.headerTop + 44, `${label}: the poster must sit below the header.`);
-    assert(data.previewY + data.previewHeight <= windowInfo.windowHeight - data.dockBottom - 60, `${label}: the poster must sit above the dock.`);
+    assert(data.previewY + data.previewHeight <= windowInfo.windowHeight - data.dockBottom - 116, `${label}: the poster must sit above the action button and dock.`);
     assert(data.headerWidth > 0 && 16 + data.headerWidth <= menuButton.left, `${label}: the header must avoid WeChat's capsule.`);
     assert(data.dockBottom >= windowInfo.screenHeight - windowInfo.safeArea.bottom, `${label}: the dock must respect the bottom safe area.`);
     assert.equal(data.previewAreaHeight, windowInfo.windowHeight);
@@ -239,7 +241,11 @@ for (const theme of core.FRAME_THEMES) {
 for (const [, asset] of packagedMarkup.matchAll(/\bsrc="(\/assets\/[^"{}]+)"/g)) {
     assert(readFileSync(path.join(root, asset.slice(1))).byteLength > 0, `Native UI asset must exist: ${asset}`);
 }
-assert(readFileSync(path.join(root, 'assets/fonts/BigShoulders-Variable.ttf')).byteLength > 0, 'The H5 poster display font must be available without a network request.');
+assert.deepEqual(
+    brotliDecompressSync(readFileSync(path.join(root, 'assets/fonts/BigShoulders-Variable.ttf.br'))),
+    readFileSync(path.join(root, '../../static/fonts/route-frame/BigShoulders-Variable.ttf')),
+    'The H5 poster display font must be available without a network request.',
+);
 assert.match(readFileSync(path.join(root, 'assets/ui-tokens.wxss'), 'utf8'), /--ui-accent\s*:/, 'The native stylesheet must receive the H5 design tokens.');
 
 const expectedRatios = ['3:4', '4:3', '16:9', '9:16', '1:1', '2:3', '3:2', '4:5', '5:4'];
@@ -315,6 +321,48 @@ assert.equal(track.name, '小程序打包验证');
 assert.equal(track.pointCount, 2);
 assert.equal(track.elevationSource, 'file');
 assert.equal(core.createMiniappDesign(track).posterRatio, '2:3');
+const config = JSON.parse(readFileSync(path.join(root, 'app.json'), 'utf8'));
+const subpagePaths = config.subPackages.flatMap(pkg => pkg.pages.map(name => `/${pkg.root}/${name}`));
+const events = new Map();
+const eventChannel = {
+    emit: (name, value) => events.set(name, value),
+    on: (name, receive) => receive(events.get(name)),
+    off: name => events.delete(name),
+};
+let destination;
+wx.navigateTo = ({ url, success }) => { destination = url; success?.({ eventChannel }); };
+wx.setNavigationBarTitle = () => {};
+function openSubpage() {
+    const [url, query] = destination.split('?');
+    assert(subpagePaths.includes(url), `Undeclared subpackage entry: ${url}`);
+    load(url.slice(1));
+    const subpage = {
+        ...pageDefinition, data: structuredClone(pageDefinition.data), setData: page.setData,
+        getOpenerEventChannel: () => eventChannel,
+    };
+    subpage.onLoad(Object.fromEntries(new URLSearchParams(query)));
+    return subpage;
+}
+// A supported recorder must be visible via the runtime configured by app.js.
+wx.createMediaRecorder = wx.getVideoInfo = wx.createOffscreenCanvas = () => {};
+page.onOpenMotion();
+assert.equal(destination, '/motion/index');
+const motion = openSubpage();
+assert(motion.data.hasInput && motion.data.videoSupported);
+assert.equal(motion._session.input.design.subtitle, '手动保留的副标题');
+assert.equal(motion.data.track, undefined);
+motion.onUnload();
+page.setData({ outputMode: 'frame', language: 'en' });
+page.onOpenMedals();
+assert.equal(destination, '/medals/index?lang=en');
+const medals = openSubpage();
+assert.equal(medals.data.frames.length, 4);
+for (const [index, frame] of medals.data.frames.entries()) {
+    medals.onSelectFrame(choice(frame.id));
+    assert.equal(medals.data.activeIndex, index);
+    assert.equal(readFileSync(path.join(root, frame.src)).readUInt16BE(0), 0xffd8);
+}
+assert(readFileSync(path.join(root, medals.data.qrSource)).byteLength > 0);
 assert.equal(context.document, undefined);
 assert.equal(context.fetch, undefined);
 console.log('WeChat package smoke passed: shared core and local Chinese GPX; packaged Page drawers, nonblocking superseded previews and debounced text, 28 themes, independent terrain/contours, detail controls, nine ratios, bounded linked resolution, and native zoom without map reloads.');

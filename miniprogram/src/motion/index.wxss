@@ -1,0 +1,231 @@
+@import "../assets/ui-tokens.wxss";
+
+page {
+  background: #f6f4ef;
+  color: var(--ui-foreground, #20252b);
+}
+
+.motion {
+  width: 100%;
+  max-width: 736px;
+  margin: 0 auto;
+  padding: 14px 14px 24px;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+
+.preview-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 230px;
+  padding: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--ui-border, #e7e5e4);
+  border-radius: 16px;
+  background: #eee8e1;
+}
+
+.preview-stage-ready {
+  min-height: 0;
+}
+
+.motion-canvas {
+  display: block;
+  visibility: hidden;
+}
+
+.canvas-visible {
+  visibility: visible;
+  box-shadow: 0 6px 20px #44312630;
+}
+
+.preview-status {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #605b54;
+  font-size: 14px;
+  text-align: center;
+}
+
+.control-panel {
+  margin-top: 12px;
+  padding: 0 14px;
+  border: 1px solid var(--ui-border, #e7e5e4);
+  border-radius: 16px;
+  background: var(--ui-card, #fff);
+}
+
+.section {
+  padding: 12px 0;
+}
+
+.section + .section {
+  border-top: 1px solid var(--ui-border, #e7e5e4);
+}
+
+.playback,
+.duration-row,
+.duration-choices,
+.effect-choices,
+.playback-actions,
+.export-actions,
+.file-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.duration-row,
+.effect-choices,
+.export-actions,
+.file-actions {
+  flex-wrap: wrap;
+}
+
+.duration-row {
+  justify-content: space-between;
+}
+
+.motion .control-button,
+.privacy-dialog .control-button {
+  display: inline-flex;
+  width: auto;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--ui-border, #e7e5e4);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ui-foreground, #20252b);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.control-button[disabled] {
+  opacity: .55;
+}
+
+.button-pressed {
+  opacity: .72;
+}
+
+.control-button.play-button,
+.control-button.selected {
+  border-color: #f3d7ca;
+  background: var(--ui-primary-soft, #fff1eb);
+  color: var(--ui-primary-text, #b83d0c);
+}
+
+.control-button.primary-button {
+  border-color: var(--ui-primary-text, #b83d0c);
+  background: var(--ui-primary-text, #b83d0c);
+  color: #fff;
+}
+
+.playback-slider {
+  flex: 1;
+  min-width: 36px;
+  margin: 0 2px;
+}
+
+.time-label {
+  flex: none;
+  color: #605b54;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.section-label,
+.notice {
+  color: #605b54;
+  font-size: 13px;
+}
+
+.effect-choices {
+  margin-top: 8px;
+}
+
+.outputs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.outputs progress {
+  width: 100%;
+}
+
+.export-status {
+  color: var(--ui-primary-text, #b83d0c);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.notice {
+  display: block;
+  line-height: 1.6;
+}
+
+.notice-error {
+  color: var(--ui-destructive, #b43e36);
+}
+
+.privacy-mask {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 16px;
+  background: #1c26336b;
+}
+
+.privacy-dialog {
+  width: 100%;
+  max-width: 380px;
+  box-sizing: border-box;
+  padding: 18px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 10px 38px #20150a26;
+}
+
+.privacy-title {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.control-button.privacy-link {
+  margin: 8px 0;
+  padding-left: 0;
+  border-color: transparent;
+  color: var(--ui-primary-text, #b83d0c);
+}
+
+@media (max-width: 360px) {
+  .motion { padding-left: 8px; padding-right: 8px; }
+  .control-panel { padding: 0 10px; }
+  .playback, .playback-actions, .duration-choices, .effect-choices { gap: 6px; }
+  .motion .control-button { padding-left: 8px; padding-right: 8px; }
+}

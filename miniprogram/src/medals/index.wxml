@@ -1,0 +1,46 @@
+<view class="medals">
+  <view class="gallery" aria-label="{{copy.examples}}">
+    <button
+      class="main-preview"
+      bindtap="onPreviewFrame"
+      hover-class="preview-pressed"
+      aria-label="{{copy.zoom}} · {{frames[activeIndex].description}}"
+    >
+      <image class="main-image" src="{{frames[activeIndex].src}}" mode="aspectFit" aria-hidden="true"></image>
+      <text class="preview-caption" aria-hidden="true">{{copy.zoom}}</text>
+    </button>
+    <view class="frame-choices" aria-label="{{copy.examples}}">
+      <button
+        wx:for="{{frames}}"
+        wx:key="id"
+        class="frame-choice {{index === activeIndex ? 'frame-choice-selected' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onSelectFrame"
+        hover-class="choice-pressed"
+        aria-pressed="{{index === activeIndex}}"
+      >
+        <image class="frame-thumbnail" src="{{item.src}}" mode="aspectFill" aria-hidden="true"></image>
+        <text class="frame-caption">{{item.label}}</text>
+      </button>
+    </view>
+    <view class="contact">
+      <view class="contact-copy">
+        <view class="contact-heading">
+          <image class="contact-icon" src="/assets/icons/message-circle-active.svg" aria-hidden="true"></image>
+          <text>{{copy.contact}}</text>
+        </view>
+        <text class="contact-note">{{copy.contactNote}}</text>
+        <text class="contact-hint">{{copy.pressToScan}}</text>
+      </view>
+      <image
+        class="contact-qr"
+        src="{{qrSource}}"
+        mode="aspectFit"
+        bindtap="onPreviewContact"
+        show-menu-by-longpress="{{true}}"
+        aria-label="{{copy.contactAlt}}"
+        aria-role="button"
+      ></image>
+    </view>
+  </view>
+</view>

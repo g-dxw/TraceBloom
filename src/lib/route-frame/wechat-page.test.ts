@@ -17,6 +17,7 @@ interface NativePage {
     _session: { canvas: unknown; design: FrameDesign; track: FrameTrack };
     setData(data: Record<string, unknown>, callback?: () => void): void;
     onLoad(): void;
+    onShow(): void;
     onReady(): void;
     onChangeOutputMode(event: ChoiceEvent): void;
     onChangeFrameSize(event: ChoiceEvent): void;
@@ -29,6 +30,10 @@ interface NativePage {
     onFrameTouchEnd(event: FrameTouchEvent): void;
     onOpenPurchase(): void;
     onClosePurchase(): void;
+    onOpenTrackPhotos(): void;
+    onSearchTrackPhotos(event: { detail: { value: string } }): void;
+    onSelectTrackPhoto(event: ChoiceEvent): Promise<void>;
+    onCloseTrackPhotos(): void;
     renderPoster(): Promise<boolean>;
     onSave(): Promise<void>;
     onImportTrack(): Promise<void>;
@@ -144,11 +149,18 @@ function pageFixture(withPrivacy = false) {
         return source;
     });
     const imported = { ...createSampleTrack(), name: '中文轨迹', isSample: false };
+    const gallery = {
+        photos: Array.from({ length: 8 }, (_, index) => ({ id: `photo-${index}`, label: `标注 ${index}`, searchText: `标注 ${index} 说明 ${index}` })),
+        loadThumbnail: vi.fn(async (id: string, _signal: AbortSignal) => `wxfile://${id}.png`),
+        loadPhoto: vi.fn(async () => ({ dataUrl: 'data:image/jpeg;base64,AAAA', width: 50, height: 60 })),
+        dispose: vi.fn(),
+    };
     const timers = new Map<number, () => void>();
     let timerId = 0;
     const core = {
         AbortController, FRAME_THEMES, FRAME_COMPOSITIONS, createMiniappDesign, createSampleTrack, getFrameDisplayDurationSeconds, getFrameTheme,
         createMiniappFrameScene: vi.fn((_canvas: unknown, options: Record<string, unknown>) => { frameCallbacks = options; return scene; }),
+        createMiniappTrackPhotoGallery: vi.fn(() => gallery),
         renderMiniappPoster: render, resetFrameTerrainFailures: vi.fn(),
         readMiniappTrackFile: vi.fn(async () => imported), prepareMiniappTrack: vi.fn(async (track: FrameTrack) => track),
         importMiniappTrackLink: vi.fn(async (_text: string, _signal?: AbortSignal) => imported),
@@ -161,6 +173,7 @@ function pageFixture(withPrivacy = false) {
     });
     const page = { ...definition!, data: structuredClone(definition!.data), setData(data: Record<string, unknown>, callback?: () => void) { Object.assign(this.data, data); callback?.(); } };
     page.onLoad();
+    page.onShow();
     page._session.canvas = canvas;
     const flushTimers = async () => {
         const pending = [...timers.values()];
@@ -168,7 +181,7 @@ function pageFixture(withPrivacy = false) {
         pending.forEach(callback => callback());
         await nextTurn();
     };
-    return { page, render, source, canvas, frameCanvas, scene, drawImage, exportFile, saveImage, chooseFile, core, wxApi, flushTimers, timers };
+    return { page, render, source, canvas, frameCanvas, scene, drawImage, exportFile, saveImage, chooseFile, core, gallery, wxApi, flushTimers, timers };
 }
 
 describe('native mini-program editor behavior', () => {
@@ -704,6 +717,56 @@ describe('native mini-program editor behavior', () => {
         expect(fixture.core.prepareMiniappTrack).toHaveBeenCalledOnce();
         expect(fixture.page.data).toMatchObject({ sourceMethod: 'link', sheetOpen: true, linkImporting: false, linkError: '', isSample: false, trackName: '中文轨迹', canSave: true });
         expect(fixture.page.data.linkStatus).toBeTruthy();
+    });
+
+    it('loads track photos on demand and keeps full image bytes out of native Page data', async () => {
+        const { page, core, gallery } = pageFixture();
+        core.importMiniappTrackLink.mockResolvedValueOnce({
+            ...createSampleTrack(), isSample: false,
+            photos: [{ id: 'photo-0', source: 'gpx-wpt', url: 'https://img.2bulu.com/a.jpg', index: 1 }],
+        });
+        await page.onImportTrackLink();
+        expect(gallery.loadThumbnail).not.toHaveBeenCalled();
+        page.onOpenTrackPhotos();
+        await nextTurn();
+        expect(gallery.loadThumbnail).toHaveBeenCalledTimes(6);
+        page.onSearchTrackPhotos({ detail: { value: '说明 7' } });
+        await nextTurn();
+        expect(page.data.trackThumbnails).toEqual([expect.objectContaining({ id: 'photo-7', src: 'wxfile://photo-7.png' })]);
+        const choice = { currentTarget: { dataset: { id: 'photo-7' } } };
+        gallery.loadPhoto.mockRejectedValueOnce(new Error('MINIAPP_PHOTO_NETWORK'));
+        await page.onSelectTrackPhoto(choice);
+        expect(page.data.trackPhotoError).toBeTruthy();
+        expect(page.data.trackPhotoDialog).toBe(true);
+        await page.onSelectTrackPhoto(choice);
+        expect(page.data).toMatchObject({ trackPhotoDialog: false, trackPhotoId: 'photo-7', canSave: true });
+        expect(page._session.design.photoDataUrl).toBe('data:image/jpeg;base64,AAAA');
+        expect(JSON.stringify(page.data)).not.toContain('base64,AAAA');
+        await page.onImportTrack();
+        expect(gallery.dispose).toHaveBeenCalledOnce();
+        expect(page.data).toMatchObject({ trackPhotoButton: '', trackPhotoId: '', photoPath: '' });
+        expect(page._session.design.photoDataUrl).toBeNull();
+    });
+
+    it('aborts in-flight thumbnails when the picker closes and discards late results', async () => {
+        const { page, core, gallery } = pageFixture();
+        core.readMiniappTrackFile.mockResolvedValueOnce({
+            ...createSampleTrack(), isSample: false,
+            photos: [{ id: 'photo-0', source: 'kmz-embedded', url: 'data:image/jpeg;base64,AAAA', index: 1 }],
+        });
+        await page.onImportTrack();
+        let resolveThumbnails!: (path: string) => void;
+        const delayed = new Promise<string>(resolve => { resolveThumbnails = resolve; });
+        gallery.loadThumbnail.mockImplementation(() => delayed);
+        page.onOpenTrackPhotos();
+        expect(gallery.loadThumbnail).toHaveBeenCalledTimes(2);
+        page.onCloseTrackPhotos();
+        expect(gallery.loadThumbnail.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+        resolveThumbnails('wxfile://late.png');
+        await nextTurn();
+        expect(page.data.trackThumbnails).toEqual([]);
+        page.onUnload();
+        expect(gallery.dispose).toHaveBeenCalledOnce();
     });
 
     it('keeps a new link import busy when a cancelled older import resolves later', async () => {

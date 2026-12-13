@@ -11,11 +11,13 @@
     "minified": true,
     "minifyWXSS": true,
     "minifyWXML": true,
+    "ignoreUploadUnusedFiles": false,
     "uploadWithSourceMap": false,
     "packNpmManually": false,
     "enhance": true
   },
   "packOptions": {
-    "ignore": []
+    "ignore": [],
+    "include": [{ "type": "folder", "value": "medals/images" }]
   }
 }

@@ -1,0 +1,76 @@
+<view class="motion">
+  <view class="preview-stage {{previewReady ? 'preview-stage-ready' : ''}}" aria-label="{{copy.preview}}">
+    <canvas id="motion-canvas" type="2d" class="motion-canvas {{previewReady ? 'canvas-visible' : ''}}" style="width: {{canvasWidth}}px; height: {{canvasHeight}}px" aria-hidden="true"></canvas>
+    <view wx:if="{{!previewReady}}" class="preview-status" aria-role="status" aria-live="polite">
+      <text wx:if="{{previewLoading}}">{{copy.loading}}</text>
+      <block wx:elif="{{previewError}}">
+        <text>{{previewError}}</text>
+        <button wx:if="{{hasInput}}" class="control-button" bindtap="onRetryPreview" hover-class="button-pressed">{{copy.retry}}</button>
+      </block>
+      <text wx:else>{{copy.missing}}</text>
+    </view>
+  </view>
+  <view wx:if="{{hasInput}}" class="control-panel">
+    <view class="section playback">
+      <view class="playback-actions">
+        <button class="control-button play-button" bindtap="onTogglePlayback" disabled="{{!previewReady || exporting}}" hover-class="button-pressed">{{playing ? copy.pause : copy.play}}</button>
+        <button class="control-button" bindtap="onReplay" disabled="{{!previewReady || exporting}}" hover-class="button-pressed">{{copy.replay}}</button>
+      </view>
+      <slider class="playback-slider" min="0" max="1000" step="1" value="{{playPosition}}" activeColor="#f45b1f" backgroundColor="#e7e5e4" block-color="#f45b1f" block-size="16" disabled="{{!previewReady || exporting}}" bindchanging="onScrub" bindchange="onScrub" aria-label="{{copy.scrub}}"></slider>
+      <text class="time-label">{{elapsed}} / {{total}} s</text>
+    </view>
+    <view class="section options">
+      <view class="duration-row" aria-label="{{copy.timing}}">
+        <text class="section-label">{{copy.timing}}</text>
+        <view class="duration-choices">
+          <button wx:for="{{durationChoices}}" wx:key="*this" class="control-button duration-button {{durationSec === item ? 'selected' : ''}}" data-value="{{item}}" bindtap="onDurationChange" disabled="{{!previewReady || exporting || saving || sharing}}" hover-class="button-pressed" aria-pressed="{{durationSec === item}}">{{item}} s</button>
+        </view>
+      </view>
+      <view class="effect-choices">
+        <button class="control-button {{showHeadPulse ? 'selected' : ''}}" data-value="showHeadPulse" bindtap="onToggleOption" disabled="{{!previewReady || exporting || saving || sharing}}" hover-class="button-pressed" aria-pressed="{{showHeadPulse}}">{{copy.pulse}}</button>
+        <button wx:if="{{showElevationOption}}" class="control-button {{syncElevation ? 'selected' : ''}}" data-value="syncElevation" bindtap="onToggleOption" disabled="{{!previewReady || exporting || saving || sharing}}" hover-class="button-pressed" aria-pressed="{{syncElevation}}">{{copy.elevation}}</button>
+        <button wx:if="{{showStatsOption}}" class="control-button {{syncStats ? 'selected' : ''}}" data-value="syncStats" bindtap="onToggleOption" disabled="{{!previewReady || exporting || saving || sharing}}" hover-class="button-pressed" aria-pressed="{{syncStats}}">{{copy.stats}}</button>
+      </view>
+    </view>
+    <view class="section outputs">
+      <block wx:if="{{exporting}}">
+        <view class="export-status" aria-role="status" aria-live="polite">
+          <text wx:if="{{phase === 'preparing'}}">{{copy.preparing}}</text>
+          <text wx:elif="{{phase === 'packaging'}}">{{copy.packaging}}</text>
+          <text wx:else>{{copy.encoding}} {{exportPercent}}%</text>
+        </view>
+        <progress percent="{{exportPercent}}" stroke-width="3" border-radius="2" activeColor="#f45b1f" backgroundColor="#f1edea"></progress>
+        <button class="control-button" bindtap="onCancelExport" hover-class="button-pressed">{{copy.cancel}}</button>
+      </block>
+      <block wx:else>
+        <view wx:if="{{videoSupported || motionSupported || iosLiveSupported}}" class="export-actions">
+          <button wx:if="{{videoSupported}}" class="control-button primary-button" data-value="mp4" bindtap="onExport" disabled="{{!previewReady || saving || sharing}}" hover-class="button-pressed">{{copy.video}}</button>
+          <button wx:if="{{motionSupported}}" class="control-button" data-value="motion" bindtap="onExport" disabled="{{!previewReady || saving || sharing}}" hover-class="button-pressed">{{copy.motion}}</button>
+          <button wx:if="{{iosLiveSupported}}" class="control-button" data-value="ios-live" bindtap="onExport" disabled="{{!previewReady || saving || sharing}}" hover-class="button-pressed">{{copy.iosLive}}</button>
+        </view>
+        <text wx:if="{{!videoSupported}}" class="notice">{{copy.videoUnsupported}}</text>
+        <text wx:if="{{videoSupported && !iosLiveSupported}}" class="notice">{{copy.iosLiveUnsupported}}</text>
+        <text wx:if="{{notice}}" class="notice" aria-role="status" aria-live="polite">{{notice}}</text>
+        <text wx:if="{{error}}" class="notice notice-error" aria-role="status" aria-live="polite">{{error}}</text>
+        <view wx:if="{{canSave || shareKind}}" class="file-actions">
+          <button wx:if="{{canSave}}" class="control-button {{notice ? 'selected' : ''}}" bindtap="onSaveVideo" disabled="{{saving}}" hover-class="button-pressed">{{saving ? copy.saving : copy.save}}</button>
+          <button wx:if="{{needAlbumSettings}}" class="control-button" bindtap="onAlbumSettings" disabled="{{saving}}" hover-class="button-pressed">{{copy.settings}}</button>
+          <button wx:if="{{shareKind}}" class="control-button selected" bindtap="onShareLivePhoto" disabled="{{sharing}}" hover-class="button-pressed">{{sharing ? copy.sharing : (shareKind === 'ios-live' ? copy.shareZip : copy.shareJpg)}}</button>
+        </view>
+        <text wx:if="{{shareKind}}" class="notice">{{shareKind === 'ios-live' ? copy.shareZipNote : copy.shareJpgNote}}</text>
+      </block>
+    </view>
+  </view>
+</view>
+
+<view wx:if="{{privacyVisible}}" class="privacy-mask">
+  <view class="privacy-dialog" aria-role="dialog" aria-label="{{copy.privacyTitle}}">
+    <text class="privacy-title">{{copy.privacyTitle}}</text>
+    <text class="notice">{{copy.privacyIntro}}</text>
+    <button class="control-button privacy-link" bindtap="onPrivacyContract" hover-class="button-pressed">{{copy.privacyContract}}</button>
+    <view class="file-actions">
+      <button class="control-button" bindtap="onPrivacyDecline" hover-class="button-pressed">{{copy.privacyDecline}}</button>
+      <button id="motion-privacy-agree" class="control-button primary-button" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onPrivacyAgree" hover-class="button-pressed">{{copy.privacyAgree}}</button>
+    </view>
+  </view>
+</view>

@@ -1,7 +1,12 @@
 import { bytesOf, MiniappBlob, MiniappDOMException, MiniappHeaders, MiniappResponse } from './primitives';
+import { uint8ArrayToBase64 } from '../../../src/lib/route-frame/track-photos';
 import { FRAME_DISPLAY_FONT_FAMILY, FRAME_DISPLAY_FONT_FILE } from '../../../src/lib/route-frame/display-font';
 
 export interface MiniappFileSystem {
+    readCompressedFile?(options: {
+        filePath: string; compressionAlgorithm: 'br';
+        success: (result: { data: ArrayBuffer }) => void; fail: (error: unknown) => void;
+    }): void;
     readFile(options: { filePath: string; encoding?: 'base64'; success: (result: { data: string | ArrayBuffer }) => void; fail: (error: unknown) => void }): void;
     writeFileSync(filePath: string, data: string | ArrayBuffer, encoding?: 'base64'): void;
     unlink?(options: { filePath: string; success?: () => void; fail?: () => void }): void;
@@ -70,14 +75,17 @@ export async function loadMiniappDisplayFont(signal?: AbortSignal): Promise<void
         // Unsupported native font implementations must never hold the preview open.
         const timeout = setTimeout(finish, 1500);
         try {
-            state.wx.getFileSystemManager().readFile({
-                filePath: `assets/fonts/${FRAME_DISPLAY_FONT_FILE}`, encoding: 'base64',
+            const fs = state.wx.getFileSystemManager();
+            if (!fs.readCompressedFile) { finish(); return; }
+            fs.readCompressedFile({
+                filePath: `assets/fonts/${FRAME_DISPLAY_FONT_FILE}.br`, compressionAlgorithm: 'br',
                 success: ({ data }) => {
                     if (settled) return;
-                    if (typeof data !== 'string' || !/^[a-z0-9+/=\r\n]+$/i.test(data)) { finish(); return; }
+                    if (!data?.byteLength) { finish(); return; }
                     try {
+                        const base64 = uint8ArrayToBase64(new Uint8Array(data));
                         loadFontFace.call(state.wx, {
-                            family: FRAME_DISPLAY_FONT_FAMILY, source: `url("data:font/ttf;base64,${data}")`,
+                            family: FRAME_DISPLAY_FONT_FAMILY, source: `url("data:font/ttf;base64,${base64}")`,
                             scopes: ['native', 'webview'], global: true,
                             desc: { weight: '100 900', style: 'normal' }, success: finish, fail: finish,
                         });
@@ -183,12 +191,12 @@ export function readMiniappFileBytes(path: string, signal?: AbortSignal): Promis
     });
 }
 
-function deleteTemporaryFile(path: string) {
-    const fs = getMiniappRuntime().wx.getFileSystemManager();
+export function deleteTemporaryFile(path: string) {
     try {
+        const fs = getMiniappRuntime().wx.getFileSystemManager();
         if (fs.unlink) fs.unlink({ filePath: path, fail: () => {} });
         else fs.unlinkSync?.(path);
-    } catch { /* A native image can already have released its temporary file. */ }
+    } catch { /* Native temporary files may already have been released. */ }
 }
 function writeTemporaryFile(data: string | ArrayBuffer, extension: string, encoding?: 'base64'): string {
     const { wx } = getMiniappRuntime();

@@ -25,6 +25,8 @@ button[disabled] { opacity: .48; }
 .studio .icon-button { flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; }
 .icon-button image { width: 20px; height: 20px; }
 .about-button image { width: 18px; height: 18px; }
+.studio .studio-action { position: absolute; left: 50%; z-index: 29; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 18px; width: auto; max-width: calc(100% - 28px); height: 44px; border: 1px solid var(--ui-primary-tint); border-radius: 999px; background: #fff; color: var(--accent-text); font-size: 13px; white-space: nowrap; box-shadow: 0 4px 16px #39271612; }
+.studio-action image { width: 18px; height: 18px; }
 .mobile-dock { position: absolute; left: 50%; z-index: 30; display: flex; align-items: center; gap: 12px; width: calc(100% - 32px); max-width: 480px; transform: translateX(-50%); }
 .mobile-tool-pill { display: flex; align-items: center; flex: 1; min-width: 0; height: 60px; padding: 4px 8px; border: 1px solid #ffffffd9; border-radius: 999px; background: #fffffff0; box-shadow: 0 12px 32px #29374712; backdrop-filter: blur(18px); box-sizing: border-box; }
 .studio .mobile-tool { flex: 1; height: 48px; min-width: 44px; display: flex; align-items: center; justify-content: center; border-radius: 999px; }
@@ -119,6 +121,13 @@ slider { margin: 4px 0; height: 44px; }
 .photo-button image { width: 17px; height: 17px; }
 .studio .photo-remove { width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; }
 .photo-remove image { width: 16px; height: 16px; }
+.track-photo-search { padding: 14px 16px 0; }
+.track-photo-search .text-input { font-size: 14px; }
+.studio .track-thumbnail { display: flex; flex-direction: column; width: 100%; padding: 2px; border: 2px solid transparent; border-radius: 10px; font-size: 12px; }
+.studio .track-thumbnail-active { border-color: var(--accent); color: var(--accent-text); }
+.track-thumbnail-image, .track-thumbnail-placeholder { width: 100%; height: 180rpx; max-height: 140px; border-radius: 6px; background: #f5f5f4; }
+.track-thumbnail-placeholder { display: flex; align-items: center; justify-content: center; color: var(--accent-text); }
+.track-thumbnail-label { display: block; width: 100%; padding: 5px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ratio-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .studio .canvas-preset { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; width: 100%; min-width: 0; min-height: 102px; margin: 0; padding: 12px 4px 10px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 9px; background: white; color: var(--muted); }
 .studio .ratio-selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); box-shadow: 0 0 0 1px var(--accent); }
@@ -160,7 +169,7 @@ slider { margin: 4px 0; height: 44px; }
 .preview-loading-content { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 100%; padding: 20px 24px; border: 1px solid var(--line); border-radius: 12px; background: white; color: var(--ink); box-shadow: 0 8px 32px #29252414; text-align: center; font-size: 13px; line-height: 1.6; }
 .preview-spinner { flex-shrink: 0; width: 28px; height: 28px; }
 .loading-spinner { animation: spin 850ms linear infinite; }
-.loading-overlay { position: absolute; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 24px; background: #f4eee980; }
+.loading-overlay { position: absolute; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 24px; background: #f4eee980; }
 .loading-card { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; max-width: 280px; box-sizing: border-box; padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: #ffffffed; box-shadow: 0 8px 32px #29252414; text-align: center; }
 .loading-title { color: #57534e; font-size: 13px; line-height: 1.6; }
 .studio .cancel-button { color: var(--accent-text); min-width: 88px; }

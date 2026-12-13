@@ -24,63 +24,54 @@ async function filesIn(directory) {
 
 async function compile() {
     const config = JSON.parse(await readFile(path.join(source, 'app.json'), 'utf8'));
-    const entryPoints = { app: path.join(source, 'app.ts') };
-    for (const page of config.pages) entryPoints[page] = path.join(source, `${page}.ts`);
+    const subPackages = config.subPackages ?? [];
+    const pages = [
+        'app', ...config.pages,
+        ...subPackages.flatMap(pkg => pkg.pages.map(page => `${pkg.root}/${page}`)),
+    ];
     await rm(output, { recursive: true, force: true });
     await mkdir(output, { recursive: true });
-    const result = await build({
+    const options = {
         absWorkingDir: root,
-        entryPoints,
-        outdir: output,
         bundle: true,
-        platform: 'browser',
-        format: 'cjs',
-        target: ['es2020'],
-        minify: true,
-        sourcemap: false,
-        legalComments: 'eof',
-        metafile: true,
-        alias: {
-            '$lib': path.join(root, 'src/lib'),
-            '$app/paths': path.join(source, 'core/app-paths.ts'),
-        },
+        platform: 'browser', format: 'cjs', target: ['es2020'], minify: true,
+        sourcemap: false, legalComments: 'eof', metafile: true,
+        // Use the WebGL1-compatible renderer in the native bundles only.
+        alias: { three: 'three-miniapp', '$lib': path.join(root, 'src/lib'), '$app/paths': path.join(source, 'core/app-paths.ts') },
         define: {
             __TRACEBLOOM_API_BASE__: JSON.stringify(apiUrl.origin),
             'process.env.NODE_ENV': '"production"',
         },
-        // A single runtime module holds the wx API, canvas factory and local caches.
-        // Page and app bundles must share it instead of creating independent states.
-        plugins: [{
-            name: 'shared-miniapp-runtime',
-            setup(pluginBuild) {
-                pluginBuild.onResolve({ filter: /(?:^|\/)core\/index(?:\.ts)?$/ }, args => {
-                    if (args.kind === 'entry-point' || args.importer.includes(`${path.sep}core${path.sep}`)) return;
-                    const full = path.resolve(args.resolveDir, args.path.replace(/\.ts$/, ''));
-                    if (full !== path.join(source, 'core/index')) return;
-                    const importerOutput = args.importer === path.join(source, 'app.ts')
-                        ? output
-                        : path.join(output, path.dirname(path.relative(source, args.importer)));
-                    let relative = path.relative(importerOutput, path.join(output, 'core/index.js')).split(path.sep).join('/');
-                    if (!relative.startsWith('.')) relative = `./${relative}`;
-                    return { path: relative, external: true };
-                });
-            },
-        }],
-    });
+    };
+    const inject = [path.join(source, 'core/browser-globals.ts')];
+    const coreOutput = path.join(output, 'core/index.js');
     const core = await build({
-        absWorkingDir: root,
+        ...options, inject,
         entryPoints: [path.join(source, 'core/index.ts')],
-        outfile: path.join(output, 'core/index.js'),
-        bundle: true,
-        platform: 'browser', format: 'cjs', target: ['es2020'], minify: true,
-        sourcemap: false, legalComments: 'eof', metafile: true,
-        inject: [path.join(source, 'core/browser-globals.ts')],
-        // Native WeChat exposes WebGL1 on devices where the H5 renderer's
-        // WebGL2 context is unavailable. Use the last compatible renderer only
-        // inside this bundle, including its shared geometry constructors.
-        alias: { three: 'three-miniapp', '$lib': path.join(root, 'src/lib'), '$app/paths': path.join(source, 'core/app-paths.ts') },
-        define: { 'process.env.NODE_ENV': '"production"' },
+        outfile: coreOutput,
     });
+    const pageBuilds = await Promise.all(pages.map(page => {
+        const outfile = path.join(output, `${page}.js`);
+        // Imports from the bundled animation renderer and its injected globals
+        // must resolve relative to the generated page, not to their TS source.
+        const corePath = path.relative(path.dirname(outfile), coreOutput).split(path.sep).join('/');
+        return build({
+            ...options, outfile,
+            entryPoints: [path.join(source, `${page}.ts`)],
+            inject: page.startsWith('motion/') ? inject : [],
+            plugins: [{
+                name: 'shared-miniapp-runtime',
+                setup(pluginBuild) {
+                    pluginBuild.onResolve({ filter: /\/(index|runtime|primitives)(\.ts)?$/ }, args => {
+                        if (args.kind === 'entry-point') return;
+                        const full = path.resolve(args.resolveDir, args.path);
+                        if (path.dirname(full) !== path.join(source, 'core')) return;
+                        return { path: corePath.startsWith('.') ? corePath : `./${corePath}`, external: true };
+                    });
+                },
+            }],
+        });
+    }));
     for (const file of await filesIn(source)) {
         if (!/\.(?:json|wxss|wxml|svg|png|jpg)$/.test(file)) continue;
         const destination = path.join(output, path.relative(source, file));
@@ -89,14 +80,24 @@ async function compile() {
     }
     await writeMiniappAssets(root, output);
     const outputFiles = await filesIn(output);
-    const bytes = (await Promise.all(outputFiles.map(async file => (await stat(file)).size))).reduce((a, b) => a + b, 0);
-    // Leave room for the WeChat compiler and its generated metadata in the 2 MiB main package.
-    if (bytes > 1_900_000) throw new Error(`Mini program is too large: ${bytes} bytes. Split a subpackage before upload.`);
+    const packageBytes = { main: 0, ...Object.fromEntries(subPackages.map(pkg => [pkg.root, 0])) };
+    const sizes = await Promise.all(outputFiles.map(file => stat(file)));
+    outputFiles.forEach((file, index) => {
+        const folder = path.relative(output, file).split(path.sep)[0];
+        packageBytes[Object.hasOwn(packageBytes, folder) ? folder : 'main'] += sizes[index].size;
+    });
+    // Leave room for WeChat's compiler metadata in each 2 MiB package.
+    for (const [name, size] of Object.entries(packageBytes)) {
+        if (size > 1_900_000) throw new Error(`Mini program package ${name} is too large: ${size} bytes.`);
+    }
+    const bytes = Object.values(packageBytes).reduce((sum, size) => sum + size, 0);
+    const inputs = Object.assign({}, core.metafile.inputs, ...pageBuilds.map(page => page.metafile.inputs));
     await mkdir(path.join(root, 'outputs/miniapp'), { recursive: true });
     await writeFile(path.join(root, 'outputs/miniapp/bundle-meta.json'), JSON.stringify({
-        bytes, apiBase: apiUrl.origin, inputs: { ...result.metafile.inputs, ...core.metafile.inputs },
+        bytes, packageBytes, apiBase: apiUrl.origin, inputs,
     }, null, 2));
-    console.log(`Mini program built: miniprogram/dist (${(bytes / 1024).toFixed(0)} KiB). API: ${apiUrl.origin}`);
+    console.log('Mini program built: miniprogram/dist', packageBytes, 'API:', apiUrl.origin);
+
 }
 
 await compile();

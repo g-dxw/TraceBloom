@@ -1,0 +1,169 @@
+@import "../assets/ui-tokens.wxss";
+
+page {
+  background: #f6f4ef;
+  color: var(--ui-foreground, #20252b);
+}
+
+.medals {
+  width: 100%;
+  max-width: 1020px;
+  margin: 0 auto;
+  padding: 16px 16px 24px;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+
+.gallery {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--ui-border, #e7e5e4);
+  border-radius: 16px;
+  background: var(--ui-card, #fff);
+}
+
+.medals .main-preview,
+.medals .frame-choice {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 500;
+  background: transparent;
+}
+
+.medals .main-preview {
+  height: 71vw;
+  height: min(71vw, 53vh);
+  min-height: 186px;
+  max-height: 440px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #f3f0ec;
+}
+
+.main-image {
+  display: block;
+  width: 100%;
+  height: calc(100% - 28px);
+}
+
+.preview-caption {
+  display: block;
+  height: 28px;
+  color: #605b54;
+  font-size: 12px;
+  line-height: 28px;
+}
+
+.preview-pressed,
+.choice-pressed {
+  opacity: .78;
+}
+
+.frame-choices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+}
+
+.medals .frame-choice {
+  min-height: 44px;
+  padding: 2px;
+  border: 1.5px solid transparent;
+  border-radius: 8px;
+  color: #605b54;
+}
+
+.medals .frame-choice-selected {
+  border-color: var(--ui-primary, #f45b1f);
+  background: var(--ui-primary-soft, #fff1eb);
+  color: var(--ui-primary-text, #b83d0c);
+}
+
+.frame-thumbnail {
+  display: block;
+  width: 100%;
+  height: 56px;
+  height: clamp(42px, 13vw, 74px);
+  border-radius: 5px;
+}
+
+.frame-caption {
+  display: block;
+  margin: 5px 1px 2px;
+  overflow-wrap: anywhere;
+}
+
+.contact {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ui-border, #e7e5e4);
+}
+
+.contact-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.contact-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.contact-icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+
+.contact-note,
+.contact-hint {
+  display: block;
+  margin-top: 6px;
+  color: #605b54;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.contact-hint {
+  color: var(--ui-primary-text, #b83d0c);
+}
+
+.contact-qr {
+  display: block;
+  flex: none;
+  width: 112px;
+  height: 112px;
+}
+
+@media (max-width: 360px) {
+  .medals { padding-inline: 12px; }
+  .gallery { gap: 12px; padding: 10px; }
+  .frame-choices { gap: 5px; }
+  .medals .frame-choice { font-size: 12px; }
+  .contact { gap: 8px; }
+  .contact-qr { width: 94px; height: 94px; }
+}
+
+@media (min-width: 720px) {
+  .medals { padding-top: 24px; }
+  .gallery { grid-template-columns: minmax(0, 1fr) minmax(230px, 264px); grid-template-rows: min-content min-content; padding: 20px; gap: 16px 24px; }
+  .medals .main-preview { grid-row: span 2; height: 100%; min-height: 336px; }
+  .frame-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .frame-thumbnail { height: 74px; }
+}

@@ -9,6 +9,8 @@ export interface Mp4EncodedSample {
     /** Duration in timescale ticks (e.g. timescale=90000 -> 3000 ticks per 30fps frame). */
     duration: number;
     isKey: boolean;
+    /** Optional presentation time relative to decode time, in the same timescale ticks. */
+    compositionOffset?: number;
 }
 
 export interface Mp4MuxOptions {
@@ -347,6 +349,25 @@ function buildMoov(
     for (const run of sttsRuns) sttsParts.push(u32(run.count), u32(run.delta));
     const stts = fullBox('stts', 0, 0, ...sttsParts);
 
+    const compositionRuns: Array<{ count: number; offset: number }> = [];
+    let hasCompositionOffsets = false;
+    let signedCompositionOffsets = false;
+    for (const sample of samples) {
+        const offset = sample.compositionOffset ?? 0;
+        if (!Number.isInteger(offset) || offset < -0x8000_0000 || offset > 0x7fff_ffff) {
+            throw new Error('MP4_INVALID_COMPOSITION_OFFSET');
+        }
+        hasCompositionOffsets ||= offset !== 0;
+        signedCompositionOffsets ||= offset < 0;
+        const last = compositionRuns[compositionRuns.length - 1];
+        if (last?.offset === offset) last.count += 1;
+        else compositionRuns.push({ count: 1, offset });
+    }
+    const ctts = hasCompositionOffsets
+        ? [fullBox('ctts', signedCompositionOffsets ? 1 : 0, 0, u32(compositionRuns.length),
+            ...compositionRuns.flatMap(run => [u32(run.count), u32(run.offset)]))]
+        : [];
+
     // Sync samples (keyframes) 1-based indices
     const keyIndices: number[] = [];
     for (let i = 0; i < samples.length; i++) {
@@ -360,7 +381,7 @@ function buildMoov(
     const stsz = fullBox('stsz', 0, 0, u32(0), u32(samples.length), ...samples.map((s) => u32(s.data.byteLength)));
     const stco = fullBox('stco', 0, 0, u32(1), u32(mdatDataOffset));
 
-    const stbl = box('stbl', stsd, stts, stss, stsc, stsz, stco);
+    const stbl = box('stbl', stsd, stts, ...ctts, stss, stsc, stsz, stco);
     const minf = box('minf', vmhd, dinf, stbl);
     const mdia = box('mdia', mdhd, hdlr, minf);
     const trak = box('trak', tkhd, mdia);

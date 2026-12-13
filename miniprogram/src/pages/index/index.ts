@@ -3,6 +3,7 @@ import {
     FRAME_THEMES,
     createMiniappDesign,
     createMiniappFrameScene,
+    createMiniappTrackPhotoGallery,
     createSampleTrack,
     getFrameDisplayDurationSeconds,
     getFrameTheme,
@@ -44,6 +45,8 @@ type PreviewTouchEvent = { changedTouches?: Array<{ clientX?: number; clientY?: 
 type Copy = Record<string, string>;
 type NativeFrameScene = ReturnType<typeof createMiniappFrameScene>;
 type FrameTouchEvent = Parameters<NativeFrameScene['touchStart']>[0];
+type TrackThumbnail = { id: string; label: string; src: string; failed: boolean };
+const PHOTO_PAGE_SIZE = 6;
 
 const THEME_NAMES = Object.fromEntries(FRAME_THEMES.map((id) => [id, (zh as Copy)[`route-frame-theme-${id}`]])) as Record<FrameTheme, string>;
 const THEMES = FRAME_THEMES.map((id) => ({
@@ -96,6 +99,8 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 interface EditorSession {
     track: FrameTrack;
+    gallery: ReturnType<typeof createMiniappTrackPhotoGallery> | null;
+    thumbnailController: AbortController | null;
     design: FrameDesign;
     operation: number;
     controller: InstanceType<typeof AbortController> | null;
@@ -190,6 +195,13 @@ interface EditorData {
     ascentLabel: string;
     durationLabel: string;
     photoPath: string;
+    trackPhotoId: string;
+    trackPhotoButton: string;
+    trackPhotoDialog: boolean;
+    trackPhotoQuery: string;
+    trackThumbnails: TrackThumbnail[];
+    trackPhotoMore: string;
+    trackPhotoError: string;
     photoOpacity: number;
     posterPath: string;
     previewWidth: number;
@@ -248,6 +260,8 @@ interface EditorMethods {
     onFrameTouchEnd(event: FrameTouchEvent): void;
     onOpenPurchase(): void;
     onClosePurchase(): void;
+    onOpenMedals(): void;
+    onOpenMotion(): void;
     schedulePreview(delay?: number): void;
     flushPreview(): Promise<boolean>;
     updateThemeData(): void;
@@ -288,6 +302,13 @@ interface EditorMethods {
     onMapChange(event: ValueEvent): void;
     onStatsChange(event: ValueEvent): void;
     onChoosePhoto(): Promise<void>;
+    resetTrackPhotos(): void;
+    onOpenTrackPhotos(): void;
+    onCloseTrackPhotos(): void;
+    onSearchTrackPhotos(event: InputEvent): void;
+    onMoreTrackPhotos(): void;
+    loadTrackThumbnails(limit: number): void;
+    onSelectTrackPhoto(event: ChoiceEvent): Promise<void>;
     onRemovePhoto(): void;
     onPhotoOpacityChange(event: ValueEvent): void;
     onRouteOnly(): void;
@@ -367,6 +388,8 @@ Page<EditorData, EditorMethods>({
         formatPresets: formatChoices(), formatLimits: getMiniappPosterResolutionLimits(),
         trackName: '厦门 · 鼓浪屿', trackDetails: '', isSample: true, distanceLabel: '—', ascentLabel: '—', durationLabel: '—',
         photoPath: '', photoOpacity: 50, posterPath: '', previewWidth: 295, previewHeight: 442.5,
+        trackPhotoId: '', trackPhotoButton: '', trackPhotoDialog: false, trackPhotoQuery: '',
+        trackThumbnails: [], trackPhotoMore: '', trackPhotoError: '',
         previewAreaHeight: 490.5, previewX: 24, previewY: 24, previewScale: 1,
         busy: false, blocking: false, busyKind: '', statusText: '', dirty: false, canSave: false, renderIncomplete: false,
         errorTitle: '', errorText: '', canRetryRender: false, albumPermissionDenied: false,
@@ -379,6 +402,7 @@ Page<EditorData, EditorMethods>({
         const track = createSampleTrack();
         this._session = {
             track, design: createMiniappDesign(track), operation: 0, controller: null,
+            gallery: null, thumbnailController: null,
             canvas: null, privacyResolve: null, textPreviewPending: false, formatPreviewPending: false, unloaded: false,
             frameScene: null, frameOperation: -1,
             outputLongEdge: MINIAPP_POSTER_DEFAULT_LONG_EDGE, resolutionInput: null,
@@ -393,6 +417,11 @@ Page<EditorData, EditorMethods>({
         this.updateTrackData();
         this.updateDesignData();
         this.updatePreviewLayout();
+    },
+
+    // WeChat keeps one privacy listener. Restore the editor's after returning
+    // from the animation page, which handles its own album authorization.
+    onShow() {
         const privacyAvailable = typeof wx.onNeedPrivacyAuthorization === 'function' && typeof wx.requirePrivacyAuthorize === 'function';
         this.setData({ privacyAvailable });
         if (privacyAvailable) {
@@ -435,6 +464,8 @@ Page<EditorData, EditorMethods>({
         session.controller?.abort();
         session.frameScene?.dispose(); session.frameScene = null;
         session.locationController?.abort();
+        session.thumbnailController?.abort();
+        session.gallery?.dispose();
         session.privacyResolve?.({ event: 'disagree' });
         session.privacyResolve = null;
         discardTempFile(this.data.posterPath);
@@ -467,7 +498,7 @@ Page<EditorData, EditorMethods>({
     },
 
     updateTrackData() {
-        const { track, design } = this._session!;
+        const { track, design, gallery } = this._session!;
         const points = track.rawPointCount ?? track.pointCount;
         this.setData({
             trackName: track.isSample ? this.data.copy['route-frame-sample-name'] : track.name, isSample: track.isSample, title: design.title, subtitle: design.subtitle,
@@ -475,6 +506,8 @@ Page<EditorData, EditorMethods>({
             ascentLabel: track.ascentM !== null && Number.isFinite(track.ascentM) ? String(Math.round(track.ascentM)) : '—',
             durationLabel: formatDuration(track),
             trackDetails: this.data.copy['route-frame-points'].replace('{count}', points.toLocaleString(this.data.language)),
+            trackPhotoButton: gallery?.photos.length
+                ? this.data.copy['route-frame-track-photos-picker-open'].replace('{count}', String(gallery.photos.length)) : '',
         });
     },
 
@@ -513,6 +546,20 @@ Page<EditorData, EditorMethods>({
     onPreviewContact() { wx.previewImage({ urls: ['/assets/creator/wechat-contact-qr.png'] }); },
     onOpenPurchase() { if (!this.data.blocking) this.setData({ purchaseOpen: true }); },
     onClosePurchase() { this.setData({ purchaseOpen: false }); },
+    onOpenMedals() {
+        if (this.data.blocking || this.data.outputMode !== 'frame') return;
+        wx.navigateTo({ url: `/medals/index?lang=${this.data.language}` });
+    },
+    onOpenMotion() {
+        const session = this._session;
+        if (!session || this.data.blocking || this.data.outputMode !== 'poster') return;
+        this.commitResolution();
+        const input = { track: session.track, design: { ...session.design }, language: this.data.language };
+        wx.navigateTo({
+            url: '/motion/index',
+            success: ({ eventChannel }) => eventChannel.emit('route-animation', input),
+        });
+    },
     onChangeOutputMode(event) {
         const session = this._session, mode = event.currentTarget.dataset.id;
         if (!session || this.data.blocking || (mode !== 'poster' && mode !== 'frame') || mode === this.data.outputMode) return;
@@ -597,7 +644,7 @@ Page<EditorData, EditorMethods>({
         const headerTop = Math.max(info.statusBarHeight || 0, capsule && capsule.height > 0 ? capsule.top + (capsule.height - 44) / 2 : (info.statusBarHeight || 24) + 6);
         const headerWidth = capsule && capsule.left > 32 ? capsule.left - 32 : width - 128;
         const stageTop = headerTop + 64;
-        const stageBottom = 108 + safeBottom;
+        const stageBottom = 148 + safeBottom;
         const stageHeight = Math.max(60, height - stageTop - stageBottom);
         const format = getMiniappPosterFormat(this._session?.design.posterRatio);
         const aspect = format.width / format.height;
@@ -620,6 +667,7 @@ Page<EditorData, EditorMethods>({
         this.setData({ activeTool: tool.id, sheetTitle: toolTitle(this.data.copy, tool.id), sheetOpen: true, sheetClosing: false });
     },
     onCloseTool() {
+        if (this.data.trackPhotoDialog) this.onCloseTrackPhotos();
         const formatChanged = this.commitResolution();
         this.setData({ sheetOpen: false, sheetClosing: true });
         const session = this._session;
@@ -856,6 +904,7 @@ Page<EditorData, EditorMethods>({
             session.locationController?.abort(); session.locations = {};
             session.subtitleEdited = false; session.titleEdited = false;
             session.track = track;
+            this.resetTrackPhotos();
             const initial = createMiniappDesign(track);
             session.design = { ...session.design, title: initial.title, subtitle: initial.subtitle };
             this.updateTrackData();
@@ -920,6 +969,7 @@ Page<EditorData, EditorMethods>({
             session.locationController?.abort(); session.locations = {};
             session.subtitleEdited = false; session.titleEdited = false;
             session.track = track;
+            this.resetTrackPhotos();
             const initial = createMiniappDesign(track);
             session.design = { ...session.design, title: initial.title, subtitle: initial.subtitle };
             this.updateTrackData();
@@ -937,6 +987,7 @@ Page<EditorData, EditorMethods>({
         this._session.locationController?.abort(); this._session.locationController = null; this._session.locations = {};
         const track = createSampleTrack();
         this._session.track = track;
+        this.resetTrackPhotos();
         this._session.design = createMiniappDesign(track);
         this._session.design.title = this.data.copy['route-frame-sample-title'];
         this._session.design.subtitle = formatFrameJourneySubtitle({ country: this.data.copy['route-frame-sample-country'], province: this.data.copy['route-frame-sample-province'], city: this.data.copy['route-frame-sample-city'] }, getFrameJourneyDates(track));
@@ -1066,6 +1117,95 @@ Page<EditorData, EditorMethods>({
         this.setData({ showStats: !!event.detail.value }); this.schedulePreview(0);
     },
 
+    resetTrackPhotos() {
+        const session = this._session!;
+        this.onCloseTrackPhotos();
+        session.gallery?.dispose();
+        session.gallery = session.track.photos?.length
+            ? createMiniappTrackPhotoGallery(session.track, this.data.copy['route-frame-track-photos-fallback-label']) : null;
+        if (this.data.trackPhotoId) {
+            session.design.photoDataUrl = null;
+            this.setData({ trackPhotoId: '', photoPath: '' });
+        }
+    },
+
+    onOpenTrackPhotos() {
+        if (this.data.blocking || !this._session?.gallery?.photos.length) return;
+        this.setData({ trackPhotoDialog: true, trackPhotoQuery: '', trackPhotoError: '' });
+        this.loadTrackThumbnails(PHOTO_PAGE_SIZE);
+    },
+
+    onCloseTrackPhotos() {
+        const session = this._session;
+        if (!session) return;
+        session.thumbnailController?.abort();
+        session.thumbnailController = null;
+        this.setData({ trackPhotoDialog: false, trackThumbnails: [], trackPhotoError: '', trackPhotoQuery: '' });
+    },
+
+    onSearchTrackPhotos(event) {
+        this.setData({ trackPhotoQuery: event.detail.value });
+        this.loadTrackThumbnails(PHOTO_PAGE_SIZE);
+    },
+
+    onMoreTrackPhotos() {
+        this.loadTrackThumbnails(this.data.trackThumbnails.length + PHOTO_PAGE_SIZE);
+    },
+
+    loadTrackThumbnails(limit) {
+        const session = this._session;
+        const gallery = session?.gallery;
+        if (!session || !gallery || !this.data.trackPhotoDialog) return;
+        session.thumbnailController?.abort();
+        const controller = new AbortController();
+        session.thumbnailController = controller;
+        const query = this.data.trackPhotoQuery.trim().toLowerCase();
+        const matches = gallery.photos.filter(photo => photo.searchText.includes(query));
+        const previous = new Map(this.data.trackThumbnails.map(photo => [photo.id, photo.src]));
+        const photos = matches.slice(0, limit).map(({ id, label }) => ({ id, label, src: previous.get(id) ?? '', failed: false }));
+        const remaining = matches.length - photos.length;
+        this.setData({
+            trackThumbnails: photos, trackPhotoError: '',
+            trackPhotoMore: remaining ? this.data.copy['route-frame-track-photos-show-more'].replace('{count}', String(remaining)) : '',
+        });
+        // Originals are decoded locally. Limit concurrent requests and only load visible batches.
+        const pending = photos.filter(photo => !photo.src);
+        const loadNext = async () => {
+            while (!controller.signal.aborted && pending.length) {
+                const photo = pending.shift()!;
+                try { photo.src = await gallery.loadThumbnail(photo.id, controller.signal); }
+                catch { photo.failed = true; }
+                if (controller.signal.aborted || session.unloaded) return;
+                this.setData({ trackThumbnails: photos });
+            }
+        };
+        void loadNext();
+        void loadNext();
+    },
+
+    async onSelectTrackPhoto(event) {
+        const session = this._session;
+        const photo = this.data.trackThumbnails.find(item => item.id === event.currentTarget.dataset.id);
+        if (!session?.gallery || !photo || this.data.blocking || !this.data.trackPhotoDialog) return;
+        if (photo.failed) { this.loadTrackThumbnails(this.data.trackThumbnails.length); return; }
+        if (!photo.src) return;
+        const operation = this.beginOperation('photo', this.data.copy['route-frame-track-photos-loading']);
+        try {
+            const image = await session.gallery.loadPhoto(photo.id, session.controller!.signal);
+            if (!this.isCurrent(operation)) return;
+            session.design.photoDataUrl = image.dataUrl;
+            this.onCloseTrackPhotos();
+            this.setData({ photoPath: photo.src, trackPhotoId: photo.id, dirty: true, canSave: false, sheetOpen: false });
+            this.finishOperation(operation);
+            await this.renderPoster();
+        } catch (error) {
+            if (!this.isCurrent(operation) || isCancelled(error)) return;
+            const code = error instanceof Error ? error.message : '';
+            const reason = code === 'MINIAPP_PHOTO_LIMIT' ? 'too_large' : code === 'MINIAPP_PHOTO_FORMAT' ? 'invalid_image' : 'network';
+            this.setData({ trackPhotoError: this.data.copy[`route-frame-track-photo-error-${reason}`] });
+        } finally { this.finishOperation(operation); }
+    },
+
     async onChoosePhoto() {
         if (this.data.blocking || !this._session) return;
         const operation = this.beginOperation('photo', '请选择一张旅途照片');
@@ -1100,7 +1240,7 @@ Page<EditorData, EditorMethods>({
             }));
             if (!this.isCurrent(operation)) return;
             this._session!.design.photoDataUrl = `data:image/${mime};base64,${data}`;
-            this.setData({ photoPath, dirty: true, canSave: false, sheetOpen: false });
+            this.setData({ photoPath, trackPhotoId: '', dirty: true, canSave: false, sheetOpen: false });
             this.finishOperation(operation); await this.renderPoster();
         } catch (error) { if (this.isCurrent(operation) && !isCancelled(error)) this.showError('照片未能添加', error); }
         finally { this.finishOperation(operation); }
@@ -1109,7 +1249,7 @@ Page<EditorData, EditorMethods>({
     onRemovePhoto() {
         if (this.data.blocking || !this._session) return;
         this._session.design.photoDataUrl = null;
-        this.setData({ photoPath: '' }); this.schedulePreview(0);
+        this.setData({ photoPath: '', trackPhotoId: '' }); this.schedulePreview(0);
     },
     onPhotoOpacityChange(event) {
         this.onDetailChange({ detail: { value: Number(event.detail.value) }, currentTarget: { dataset: { field: 'photoOpacity' } } });
@@ -1118,7 +1258,7 @@ Page<EditorData, EditorMethods>({
     onRouteOnly() {
         if (this.data.blocking || !this._session) return;
         Object.assign(this._session.design, { showMap: false, showContours: false, showTerrainOverlay: false, showTerrain3d: false, photoDataUrl: null });
-        this.setData({ showMap: false, showContours: false, showTerrain3d: false, terrainMode: 'none', photoPath: '' }); this.schedulePreview(0);
+        this.setData({ showMap: false, showContours: false, showTerrain3d: false, terrainMode: 'none', photoPath: '', trackPhotoId: '' }); this.schedulePreview(0);
     },
     onResetPreview() {
         if (this.data.outputMode === 'frame') { this._session?.frameScene?.reset(); return; }

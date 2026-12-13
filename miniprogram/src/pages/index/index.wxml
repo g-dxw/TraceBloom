@@ -40,6 +40,13 @@
     </view>
   </view>
 
+  <button wx:if="{{outputMode === 'frame'}}" class="studio-action" style="bottom: {{dockBottom + 72}}px;" bindtap="onOpenMedals" disabled="{{blocking}}" hover-class="button-pressed">
+    <image src="/assets/icons/medal-active.svg" aria-hidden="true"></image>{{copy['route-frame-medal-title']}}
+  </button>
+  <button wx:else class="studio-action" style="bottom: {{dockBottom + 72}}px;" bindtap="onOpenMotion" disabled="{{blocking}}" hover-class="button-pressed">
+    <image src="/assets/icons/play-active.svg" aria-hidden="true"></image>{{copy['route-frame-animation-open']}}
+  </button>
+
   <view class="mobile-dock" style="bottom: {{dockBottom}}px;" aria-label="{{copy['route-frame-editor']}}">
     <view class="mobile-tool-pill">
       <button wx:for="{{tools}}" wx:key="id" class="mobile-tool {{sheetOpen && activeTool === item.id ? 'tool-active' : ''}}" data-id="{{item.id}}" bindtap="onOpenTool" hover-class="button-pressed" disabled="{{blocking}}" aria-label="{{item.label}}" aria-haspopup="dialog" aria-expanded="{{sheetOpen && activeTool === item.id}}">
@@ -91,6 +98,7 @@
           <view class="track-summary">
             <view class="track-heading"><image class="track-mountain" src="/assets/icons/mountain.svg" aria-hidden="true"></image><text class="track-name">{{trackName}}</text></view>
             <view class="track-meta"><text>{{trackDetails}}</text><button class="text-button sample-button" bindtap="onUseExample" disabled="{{blocking}}">{{copy['route-frame-sample']}}</button></view>
+            <button wx:if="{{trackPhotoButton}}" class="text-button" bindtap="onOpenTrackPhotos" disabled="{{blocking}}" aria-haspopup="dialog">{{trackPhotoButton}}</button>
             <view class="track-metrics"><view><text class="metric-label">{{copy['route-frame-distance']}}</text><text class="metric-value">{{distanceLabel}} <text class="metric-unit">KM</text></text></view><view><text class="metric-label">{{copy['route-frame-ascent']}}</text><text class="metric-value">{{ascentLabel}} <text class="metric-unit">M</text></text></view><view><text class="metric-label">{{copy['route-frame-duration']}}</text><text class="metric-value duration-value">{{durationLabel}}</text></view></view>
           </view>
           <view class="section-divider"></view>
@@ -116,7 +124,7 @@
         <block wx:elif="{{activeTool === 'layers'}}">
           <view class="switch-row"><text class="control-label">{{copy['route-frame-map']}}</text><button class="switch-button {{showMap ? 'switch-checked' : ''}}" data-field="showMap" bindtap="onToggleField" disabled="{{blocking || photoPath !== ''}}" aria-role="switch" aria-checked="{{showMap}}" aria-label="{{copy['route-frame-map']}}"><view class="switch-track"><view class="switch-thumb"></view></view></button></view>
           <view wx:if="{{showMap}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-map-contrast']}}</text><text class="small-label">{{mapContrast}}%</text></view><slider min="0" max="100" step="5" value="{{mapContrast}}" data-field="mapContrast" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking || photoPath !== ''}}" aria-label="{{copy['route-frame-map-contrast']}}" /><view class="range-captions"><text>{{copy['route-frame-map-soft']}}</text><text>{{copy['route-frame-map-vivid']}}</text></view></view>
-          <text wx:if="{{photoPath}}" class="microcopy">{{copy['route-frame-photo-background']}}</text>
+          <text wx:if="{{photoPath}}" class="microcopy">{{trackPhotoId ? copy['route-frame-track-photo-background'] : copy['route-frame-photo-background']}}</text>
           <view wx:if="{{mapStatusText}}" class="layer-status {{mapCanRetry ? 'layer-warning' : ''}}" aria-role="status"><text>{{mapStatusText}}</text><button wx:if="{{mapCanRetry}}" class="text-button" bindtap="onUpdatePreview">{{copy['route-frame-map-retry']}}</button></view>
 
           <view class="section-divider"></view>
@@ -136,6 +144,7 @@
 
           <view class="section-divider"></view>
           <view class="photo-controls"><button class="photo-button" hover-class="button-pressed" bindtap="onChoosePhoto" disabled="{{blocking}}"><image src="/assets/icons/image.svg" aria-hidden="true"></image><text>{{photoPath ? copy['route-frame-photo-replace'] : copy['route-frame-photo-add']}}</text></button><button wx:if="{{photoPath}}" class="icon-button photo-remove" bindtap="onRemovePhoto" disabled="{{blocking}}" aria-label="{{copy['route-frame-photo-remove']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button></view>
+          <button wx:if="{{trackPhotoButton}}" class="text-button" bindtap="onOpenTrackPhotos" disabled="{{blocking}}" aria-haspopup="dialog">{{trackPhotoButton}}</button>
           <view wx:if="{{photoPath}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-photo-saturation']}}</text><text class="small-label">{{photoSaturation}}%</text></view><slider min="0" max="120" step="5" value="{{photoSaturation}}" data-field="photoSaturation" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-photo-saturation']}}" /></view>
           <view wx:if="{{photoPath}}" class="detail-control"><view class="slider-label"><text class="control-label">{{copy['route-frame-photo-opacity']}}</text><text class="small-label">{{photoOpacity}}%</text></view><slider min="0" max="100" step="5" value="{{photoOpacity}}" data-field="photoOpacity" activeColor="#f45b1f" backgroundColor="#f5f5f4" block-color="#ffffff" block-size="16" bindchanging="onDetailChanging" bindchange="onDetailChange" disabled="{{blocking}}" aria-label="{{copy['route-frame-photo-opacity']}}" /></view>
           <text class="microcopy">{{language === 'zh' ? '支持 JPG / PNG / WebP，照片会在本机压缩处理。' : 'JPG / PNG / WebP. Photos are compressed on your device.'}}</text>
@@ -184,6 +193,37 @@
   <view wx:if="{{busy && !blocking}}" class="preview-loading" aria-role="status" aria-live="polite"><view class="preview-loading-content"><image class="preview-spinner loading-spinner" src="/assets/icons/loader-circle-active.svg" aria-hidden="true"></image><text>{{statusText}}</text></view></view>
   <view wx:if="{{blocking}}" class="loading-overlay" aria-role="status" aria-live="polite"><view class="loading-card"><image class="preview-spinner loading-spinner" src="/assets/icons/loader-circle-active.svg" aria-hidden="true"></image><text class="loading-title">{{statusText}}</text><button wx:if="{{busyKind !== 'save'}}" class="text-button cancel-button" bindtap="onCancel" hover-class="button-pressed">{{copy['route-frame-link-cancel']}}</button></view></view>
 
+  <block wx:if="{{trackPhotoDialog}}">
+    <view class="dialog-mask" bindtap="onCloseTrackPhotos" catchtouchmove="noop"></view>
+    <view class="theme-dialog" aria-role="dialog" aria-label="{{trackPhotoButton}}">
+      <view class="dialog-header">
+        <text class="dialog-title">{{trackPhotoButton}}</text>
+        <button class="icon-button" bindtap="onCloseTrackPhotos" aria-label="{{copy['route-frame-track-photos-picker-close']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button>
+      </view>
+      <view class="track-photo-search">
+        <input class="text-input" value="{{trackPhotoQuery}}" bindinput="onSearchTrackPhotos" placeholder="{{copy['route-frame-track-photos-picker-search']}}" />
+        <text wx:if="{{trackPhotoError}}" class="error-note" aria-role="alert">{{trackPhotoError}}</text>
+        <text wx:else class="microcopy">{{copy['route-frame-track-photos-hint']}}</text>
+      </view>
+      <scroll-view class="dialog-scroll" scroll-y enhanced show-scrollbar="{{false}}">
+        <view class="theme-dialog-body">
+          <view class="theme-grid">
+            <button wx:for="{{trackThumbnails}}" wx:key="id" class="track-thumbnail {{trackPhotoId === item.id ? 'track-thumbnail-active' : ''}}" data-id="{{item.id}}" bindtap="onSelectTrackPhoto" disabled="{{blocking || (!item.src && !item.failed)}}" aria-pressed="{{trackPhotoId === item.id}}" aria-label="{{item.label}}" hover-class="button-pressed">
+              <image wx:if="{{item.src}}" class="track-thumbnail-image" src="{{item.src}}" mode="aspectFill"></image>
+              <view wx:else class="track-thumbnail-placeholder">
+                <text wx:if="{{item.failed}}">{{copy['route-frame-preview-retry']}}</text>
+                <image wx:else class="preview-spinner loading-spinner" src="/assets/icons/loader-circle-active.svg" aria-hidden="true"></image>
+              </view>
+              <text class="track-thumbnail-label">{{item.label}}</text>
+            </button>
+          </view>
+          <text wx:if="{{!trackThumbnails.length}}" class="microcopy">{{copy['route-frame-track-photos-picker-empty']}}</text>
+          <button wx:if="{{trackPhotoMore}}" class="text-button" bindtap="onMoreTrackPhotos">{{trackPhotoMore}}</button>
+        </view>
+      </scroll-view>
+    </view>
+  </block>
+
   <view wx:if="{{themeDialogOpen}}" class="dialog-mask" bindtap="onCloseThemeDialog" catchtouchmove="noop"></view>
   <view wx:if="{{themeDialogOpen}}" class="theme-dialog" aria-role="dialog" aria-label="{{copy['route-frame-theme-collection-map']}}"><view class="dialog-header"><text class="dialog-title">{{copy['route-frame-theme-collection-map']}}</text><button class="icon-button" bindtap="onCloseThemeDialog" hover-class="button-pressed" aria-label="{{copy['route-frame-theme-picker-close']}}"><image src="/assets/icons/close.svg" aria-hidden="true"></image></button></view><scroll-view class="dialog-scroll" scroll-y enhanced show-scrollbar="{{false}}"><view class="theme-dialog-body"><view class="theme-grid"><button wx:for="{{extraThemes}}" wx:key="id" class="theme-button {{theme === item.id ? 'theme-selected' : ''}}" data-id="{{item.id}}" bindtap="onThemeChange" disabled="{{blocking}}" hover-class="button-pressed" aria-label="{{item.name}}" aria-pressed="{{theme === item.id}}"><template is="themeArtwork" data="{{item, theme}}"/><text class="theme-name">{{item.name}}</text></button></view></view></scroll-view></view>
 
@@ -203,5 +243,5 @@
   </view>
 
   <canvas type="2d" id="poster-export-canvas" class="export-canvas" style="width: 1px; height: 1px;" aria-hidden="true"></canvas>
-  <view wx:if="{{privacyVisible}}" class="privacy-mask" catchtouchmove="noop"><view class="privacy-dialog" aria-role="dialog" aria-label="隐私保护指引"><text class="privacy-title">先了解一下你的隐私</text><text class="privacy-copy">导入的轨迹和照片只在本机处理；制作海报时，会按轨迹范围请求地图与地形。保存图片时，需要你允许写入相册。</text><text class="privacy-copy">请阅读并同意隐私保护指引后继续。</text><button class="privacy-link text-button" bindtap="onOpenPrivacyContract">{{privacyContractName}}</button><button id="agree-privacy" class="primary-button" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onAgreePrivacyAuthorization">同意并继续</button><button class="text-button privacy-decline" bindtap="onDeclinePrivacyAuthorization">暂不同意</button></view></view>
+  <view wx:if="{{privacyVisible}}" class="privacy-mask" catchtouchmove="noop"><view class="privacy-dialog" aria-role="dialog" aria-label="隐私保护指引"><text class="privacy-title">先了解一下你的隐私</text><text class="privacy-copy">本地轨迹文件和相册照片在本机处理。制作海报时会按轨迹范围请求地图与地形。导入两步路链接或查看在线轨迹照片时，服务端会读取对应链接。保存图片或视频需要你允许写入相册。</text><text class="privacy-copy">请阅读并同意隐私保护指引后继续。</text><button class="privacy-link text-button" bindtap="onOpenPrivacyContract">{{privacyContractName}}</button><button id="agree-privacy" class="primary-button" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onAgreePrivacyAuthorization">同意并继续</button><button class="text-button privacy-decline" bindtap="onDeclinePrivacyAuthorization">暂不同意</button></view></view>
 </view>

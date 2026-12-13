@@ -5,14 +5,16 @@ import { FRAME_DISPLAY_FONT_FAMILY, FRAME_DISPLAY_FONT_FILE } from './display-fo
 function fontRuntime() {
     const request = vi.fn<MiniappWxApi['request']>();
     const loadFontFace = vi.fn<NonNullable<MiniappWxApi['loadFontFace']>>();
-    const readFile = vi.fn<ReturnType<MiniappWxApi['getFileSystemManager']>['readFile']>(options => options.success({ data: 'dGVzdA==' }));
+    const readCompressedFile = vi.fn<NonNullable<ReturnType<MiniappWxApi['getFileSystemManager']>['readCompressedFile']>>(
+        options => options.success({ data: new TextEncoder().encode('test').buffer }),
+    );
     const wx: MiniappWxApi = {
         env: { USER_DATA_PATH: 'wxfile://usr' }, request, loadFontFace,
-        getFileSystemManager: () => ({ readFile, writeFileSync: vi.fn() }),
+        getFileSystemManager: () => ({ readFile: vi.fn(), readCompressedFile, writeFileSync: vi.fn() }),
         createOffscreenCanvas: () => { throw new Error('Font loading must not allocate a canvas'); },
     };
     configureMiniappRuntime(wx, { apiBase: 'https://tracebloom.example' });
-    return { request, loadFontFace, readFile, wx };
+    return { request, loadFontFace, readCompressedFile, wx };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -26,7 +28,7 @@ describe('native shared display font', () => {
         expect(options.family).toBe(FRAME_DISPLAY_FONT_FAMILY);
         expect(options.source).toBe('url("data:font/ttf;base64,dGVzdA==")');
         expect(options.scopes).toContain('native');
-        expect(fixture.readFile.mock.calls[0][0]).toMatchObject({ filePath: `assets/fonts/${FRAME_DISPLAY_FONT_FILE}`, encoding: 'base64' });
+        expect(fixture.readCompressedFile.mock.calls[0][0]).toMatchObject({ filePath: `assets/fonts/${FRAME_DISPLAY_FONT_FILE}.br`, compressionAlgorithm: 'br' });
         options.success();
         await Promise.all([first, next, loadMiniappDisplayFont()]);
         expect(fixture.loadFontFace).toHaveBeenCalledTimes(1);
@@ -40,7 +42,7 @@ describe('native shared display font', () => {
         configureMiniappRuntime({ ...fixture.wx, loadFontFace: undefined }, { apiBase: 'https://tracebloom.example' });
         await expect(loadMiniappDisplayFont()).resolves.toBeUndefined();
         configureMiniappRuntime(fixture.wx, { apiBase: 'https://tracebloom.example' });
-        fixture.readFile.mockImplementation(options => options.fail(new Error('missing font')));
+        fixture.readCompressedFile.mockImplementation(options => options.fail(new Error('missing font')));
         await expect(loadMiniappDisplayFont()).resolves.toBeUndefined();
         expect(fixture.request).not.toHaveBeenCalled();
     });

@@ -1,12 +1,14 @@
 import { build } from 'esbuild';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { brotliCompressSync } from 'node:zlib';
 
 const lucideIcons = {
     source: 'map-pin', style: 'swatch-book', layers: 'layers', settings: 'panels-top-left',
     download: 'download', info: 'info', chevron: 'chevron-down', link: 'link',
     'arrow-up-right': 'arrow-up-right', 'message-circle': 'message-circle',
     'loader-circle': 'loader-circle', 'swatch-book': 'swatch-book', 'shopping-bag': 'shopping-bag',
+    medal: 'medal', play: 'play',
 };
 const escapeAttribute = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 
@@ -66,7 +68,10 @@ export { FRAME_DISPLAY_FONT_FILE } from './src/lib/route-frame/display-font';`,
     }
     const fontsDirectory = path.join(output, 'assets/fonts');
     await mkdir(fontsDirectory, { recursive: true });
-    await cp(path.join(root, 'static/fonts/route-frame', presentation.FRAME_DISPLAY_FONT_FILE), path.join(fontsDirectory, presentation.FRAME_DISPLAY_FONT_FILE));
+    // DevTools filters raw .ttf files out of the uploaded package. WeChat can
+    // read Brotli assets directly, including on the first offline launch.
+    const font = await readFile(path.join(root, 'static/fonts/route-frame', presentation.FRAME_DISPLAY_FONT_FILE));
+    await writeFile(path.join(fontsDirectory, `${presentation.FRAME_DISPLAY_FONT_FILE}.br`), brotliCompressSync(font));
     await cp(path.join(root, 'static/fonts/route-frame/OFL-BigShoulders.txt'), path.join(fontsDirectory, 'OFL-BigShoulders.txt'));
     const creatorDirectory = path.join(output, 'assets/creator');
     await mkdir(creatorDirectory, { recursive: true });

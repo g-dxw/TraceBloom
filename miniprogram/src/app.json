@@ -1,5 +1,9 @@
 {
   "pages": ["pages/index/index"],
+  "subPackages": [
+    { "root": "medals", "pages": ["index"] },
+    { "root": "motion", "pages": ["index"] }
+  ],
   "window": {
     "navigationBarTitleText": "TraceBloom 轨迹海报",
     "navigationBarBackgroundColor": "#f6f4ef",

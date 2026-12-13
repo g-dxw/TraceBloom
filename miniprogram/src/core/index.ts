@@ -8,9 +8,11 @@ import type { FrameDesign, FramePosterOptions, FrameTrack } from '../../../src/l
 import { loadMiniappDisplayFont, readMiniappFileBytes } from './runtime';
 import { MiniappTextDecoder } from './utf8';
 
-export { configureMiniappRuntime, loadMiniappDisplayFont } from './runtime';
+// The animation subpackage uses the same configured wx adapter and browser shims.
+export * from './runtime';
+export * from './primitives';
 export { MiniappAbortController as AbortController } from './primitives';
-export type { MiniappWxApi, MiniappCanvas } from './runtime';
+export { createMiniappTrackPhotoGallery } from './track-photos';
 export { createSampleTrack, getFrameDisplayDurationSeconds } from '../../../src/lib/route-frame/track';
 export { getFrameTheme, FRAME_THEMES, CLASSIC_FRAME_THEMES, REFERENCE_FRAME_THEMES, FRAME_COMPOSITIONS } from '../../../src/lib/route-frame/themes';
 export { FRAME_POSTER_PRESETS, getFramePosterPixelDimensions } from '../../../src/lib/route-frame/canvas';
