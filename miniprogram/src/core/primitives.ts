@@ -39,7 +39,10 @@ export class MiniappAbortController {
 
 export function bytesOf(value: unknown): Uint8Array {
     if (value instanceof MiniappBlob) return value.bytes.slice();
-    if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
+    // WeChat can return file and request buffers from a different JS context.
+    if (value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]') {
+        return new Uint8Array(value as ArrayBuffer).slice();
+    }
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
     return new MiniappTextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value) ?? '');
 }

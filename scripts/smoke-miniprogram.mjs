@@ -38,7 +38,8 @@ const wx = {
 };
 const context = createContext({
     wx, App: definition => { app = definition; }, Page: definition => { pageDefinition = definition; },
-    setTimeout, clearTimeout, ArrayBuffer, Uint8Array, DataView,
+    // Keep native file buffers in the host realm like WeChat's file bridge.
+    setTimeout, clearTimeout,
 });
 const modules = new Map();
 function load(filename) {
