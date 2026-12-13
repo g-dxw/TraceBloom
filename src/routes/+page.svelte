@@ -2,7 +2,7 @@
     import { onDestroy, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
     import { base } from '$app/paths';
-    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Type, Download, ShoppingBag, LoaderCircle, Link, Info, X, Plus, Crosshair, Trash2, Star, Check, Search, ImageOff, Move, Play, Pause, RotateCcw, Film, Sparkles } from '@lucide/svelte';
+    import { MapPin, SwatchBook, Layers, PanelsTopLeft, Type, Download, ShoppingBag, Medal, LoaderCircle, Link, Info, X, Plus, Crosshair, Trash2, Star, Check, Search, ImageOff, Move, Play, Pause, RotateCcw, Film, Sparkles } from '@lucide/svelte';
     import { get } from 'svelte/store';
     import { _, locale } from 'svelte-i18n';
     import { BitsConfig } from 'bits-ui';
@@ -320,6 +320,7 @@
     const animationTotalDuration = $derived(getAnimationTotalDuration({ durationSec: animationDurationSec, holdSec: DEFAULT_ANIMATION_HOLD_SEC }));
     const animationBusy = $derived(animationExportState !== 'idle');
     let purchaseOpen = $state(false);
+    let medalOpen = $state(false);
     let aboutOpen = $state(false);
     let exportNotice: 'success' | 'error' | 'psd-success' | 'psd-error' | null = $state(null);
     let saveImage = $state<{ src: string; fileName: string } | null>(null);
@@ -1818,6 +1819,12 @@
                 </ToggleGroup.Root>
 {/snippet}
 
+{#snippet medalFrameButton()}
+    <Button variant="outline" class="export-button medal-frame-button" data-testid="medal-frame" aria-haspopup="dialog" aria-expanded={medalOpen} onclick={() => medalOpen = true}>
+        <Medal size={18} aria-hidden="true" />{$_('route-frame-medal-title')}
+    </Button>
+{/snippet}
+
 {#snippet previewStatus()}
     <div class="output-status">
         <p class:map-warning={mapStatus === 'unavailable'} aria-live="polite">{!design.showMap && design.photoDataUrl ? $_(photoSelection.photoSource === 'track' ? 'route-frame-track-photo-background' : 'route-frame-photo-background') : $_(`route-frame-${design.mapStyle === 'satellite' && design.showMap ? 'satellite' : 'map'}-${mapStatus}`)}{#if mapStatus === 'unavailable' && design.showMap}<Button variant="link" size="sm" data-testid="retry-map" onclick={retryPreview}>{$_('route-frame-map-retry')}</Button>{/if}</p>
@@ -2752,6 +2759,7 @@
                         <Button variant="outline" class="export-button export-psd-button" data-testid="export-psd" onclick={exportPsd} disabled={posterExportDisabled} aria-busy={exportState === 'psd'}>{#if exportState === 'psd'}<LoaderCircle size={17} class="loading-spinner" aria-hidden="true" />{:else}<Layers size={17} aria-hidden="true" />{/if}{exportState === 'psd' ? $_('route-frame-exporting-psd') : $_('route-frame-export-psd')}</Button>
                     {:else}
                         <Button class="export-button" data-testid="purchase-frame" aria-haspopup="dialog" aria-expanded={purchaseOpen} onclick={() => purchaseOpen = true}><ShoppingBag size={18} aria-hidden="true" />{$_('route-frame-purchase-frame')}</Button>
+                        {@render medalFrameButton()}
                     {/if}
                 </div>
                 {#if exportNotice}<p class="export-message" class:error={exportNotice === 'error' || exportNotice === 'psd-error'} role="status" data-testid="export-notice">{$_(`route-frame-export-${exportNotice}`)}</p>{/if}
@@ -2986,6 +2994,7 @@
     </div>
     {#if isMobile.current}
         <nav class="mobile-dock" data-testid="mobile-tools" aria-label={$_('route-frame-editor')}>
+            {#if outputMode === 'frame'}{@render medalFrameButton()}{/if}
             <div class="mobile-tool-pill">
                 {#each mobileTools as tool}
                     <Button variant="ghost" size="icon" class="mobile-tool" data-testid={`mobile-tool-${tool.id}`} aria-label={$_(tool.label)} aria-haspopup="dialog" aria-expanded={mobileSettingsOpen && mobileTool === tool.id} aria-controls="mobile-settings-sheet" onclick={(event) => openMobileTool(tool.id, event.currentTarget)}>
@@ -3015,7 +3024,7 @@
         </Sheet.Root>
     {/if}
     <Input bind:ref={photoFileInput} type="file" class="hidden" accept="image/jpeg,image/png,image/webp" data-testid="photo-file" aria-label={$_('route-frame-photo-add')} onchange={pickPhoto} disabled={photoImporting || exportState !== 'idle'} />
-    <CreatorDialogs bind:purchaseOpen bind:aboutOpen />
+    <CreatorDialogs bind:purchaseOpen bind:medalOpen bind:aboutOpen />
     <SaveImageDialog bind:image={saveImage} returnFocus={exportReturnFocus} />
     <div id="route-frame-portals"></div>
 </main>
@@ -3278,6 +3287,8 @@
     .studio :global(.export-buttons) { display: flex; flex-direction: column; gap: 8px; }
     .studio :global(.export-button) { width: 100%; height: auto; min-height: 48px; gap: 10px; font-size: 14px; font-weight: 500; border-radius: 9px; box-shadow: 0 4px 10px var(--ui-primary-shadow); }
     .studio :global(.export-psd-button) { min-height: 40px; font-size: 13px; box-shadow: none; }
+    .studio :global(.medal-frame-button) { min-height: 44px; border-color: var(--ui-primary-disabled); color: var(--ui-primary-text); box-shadow: none; }
+    .studio :global(.medal-frame-button:hover) { background: var(--ui-primary-soft); }
     .studio :global(.contour-status button), .studio :global(.preview-error button) { color: var(--ui-primary-text); }
     .studio :global(.export-message) { margin: 8px 0 0; text-align: center; font-size: 12px; color: #577545; }
     .studio :global(.export-message.error) { color: #b45a40; }
@@ -3344,12 +3355,16 @@
         .studio :global(.mobile-header-actions::before) { content: ''; position: absolute; inset: 4px 0; z-index: -1; border: 1px solid #ffffffd9; border-radius: inherit; background: #fffffff0; box-shadow: 0 4px 18px #2937470a; backdrop-filter: blur(18px); }
         .studio :global(.mobile-language), .studio :global(.mobile-about) { min-width: 44px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 999px; color: #57534e; background: transparent; font-size: 12px; }
         .studio :global(.mobile-about) { width: 44px; padding: 0; }
-        .studio :global(.frame-preview) { min-height: 0; }
+        .studio :global(.preview-shell:not(.dark-preview):has(.frame-preview)) { background: #dfd9cd; }
+        .studio :global(.scene-wrap:has(.frame-preview)) { margin-block: calc(68px + env(safe-area-inset-top)) calc(144px + env(safe-area-inset-bottom)); }
+        .studio :global(.frame-preview) { min-height: 0; mask-image: linear-gradient(transparent, black 1.5%, black 98.5%, transparent); }
+        .studio[data-output-mode='frame'] :global(.poster-viewport) { padding-bottom: calc(144px + env(safe-area-inset-bottom)); }
         .studio :global(.canvas-notice) { position: absolute; inset: calc(76px + env(safe-area-inset-top)) 16px auto; z-index: 3; padding: 10px 14px; border-radius: 12px; background: #fffffff0; box-shadow: 0 4px 18px #1725360a; }
         .studio :global(.canvas-notice .output-status) { margin: 0; font-size: 12px; }
         .studio :global(.canvas-notice .output-status p) { justify-content: flex-start; }
         .studio :global(.canvas-notice button) { min-height: 44px; }
         .studio :global(.mobile-dock) { position: fixed; inset: auto auto calc(18px + env(safe-area-inset-bottom)) 50%; z-index: 30; display: flex; align-items: center; gap: 12px; width: min(calc(100% - 32px), 480px); transform: translateX(-50%); }
+        .studio :global(.mobile-dock .medal-frame-button) { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); width: max-content; max-width: 100%; gap: 7px; padding-inline: 18px; border-radius: 999px; font-size: 13px; box-shadow: 0 4px 18px #29374712; }
         .studio :global(.mobile-tool-pill) { display: flex; align-items: center; flex: 1; min-width: 0; height: 60px; padding: 4px 8px; border: 1px solid #ffffffd9; border-radius: 999px; background: #fffffff0; box-shadow: 0 12px 32px #29374712; backdrop-filter: blur(18px); }
         .studio :global(.mobile-tool) { flex: 1; width: auto; min-width: 44px; height: 48px; padding: 0; border-radius: 999px; color: #78716c; }
         .studio :global(.mobile-tool:hover), .studio :global(.mobile-tool[aria-expanded='true']) { color: var(--ui-primary-text); background: var(--ui-primary-soft); }

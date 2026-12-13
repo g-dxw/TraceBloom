@@ -10,12 +10,12 @@ const surfaces = [
 ] as const;
 const labels = {
     zh: {
-        language: '切换语言', purchase: '购买实物相框', about: '关于作者',
+        language: '切换语言', purchase: '购买实物相框', medal: '徒步奖牌相框定制', about: '关于作者',
         building: '正在建设中', shipping: '由人工确认订单并安排发货',
         contact: /微信好友码/, support: /微信.*收款码/,
     },
     en: {
-        language: 'Change language', purchase: 'Order a physical frame', about: 'About the creator',
+        language: 'Change language', purchase: 'Order a physical frame', medal: 'Custom hiking medal frames', about: 'About the creator',
         building: 'Under construction', shipping: 'shipping is arranged manually',
         contact: /WeChat contact QR code/, support: /WeChat payment QR code/,
     },
@@ -51,9 +51,11 @@ async function expectFrameActions(page: Page) {
     await expect(page.getByTestId('mobile-download')).toHaveCount(0);
     await expect(page.getByTestId('purchase-frame')).toBeVisible();
     await expect(page.getByTestId('purchase-frame')).toBeEnabled();
+    await expect(page.getByTestId('medal-frame')).toBeVisible();
+    await expect(page.getByTestId('medal-frame')).toBeEnabled();
 }
 
-async function expectNoOverflow(page: Page, dialogId?: 'purchase-dialog' | 'about-dialog') {
+async function expectNoOverflow(page: Page, dialogId?: 'purchase-dialog' | 'medal-dialog' | 'about-dialog') {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (dialogId) {
         const dialog = page.getByTestId(dialogId);
@@ -165,10 +167,34 @@ for (const surface of surfaces) for (const language of ['zh', 'en'] as const) {
         await page.getByTestId('purchase-dialog-close').click();
         await expect(purchaseDialog).toBeHidden();
         await expect(purchase).toBeFocused();
+        const medal = page.getByTestId('medal-frame');
+        await expect(medal).toHaveAccessibleName(copy.medal);
+        await medal.click();
+        const gallery = page.getByTestId('medal-dialog');
+        await expect(gallery).toHaveAccessibleName(copy.medal);
+        const thumbnails = gallery.getByRole('tab');
+        await expect(thumbnails).toHaveCount(4);
+        const preview = gallery.getByRole('tabpanel').getByRole('img');
+        for (const [index, frame] of ['chongqing', 'alpine', 'unboxing', 'assembly'].entries()) {
+            if (index > 0) await thumbnails.nth(index).click();
+            await expect(thumbnails.nth(index)).toHaveAttribute('aria-selected', 'true');
+            await expect(preview).toHaveAttribute('src', `/route-frame/creator/medal-frames/${frame}.webp`);
+            await expect(preview).toHaveAccessibleName(/\S/);
+            await expect.poll(() => preview.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+            await expect(preview).toHaveCSS('object-fit', 'contain');
+        }
+        await page.keyboard.press('ArrowLeft');
+        await expect(thumbnails.nth(2)).toHaveAttribute('aria-selected', 'true');
+        await expectQr(page, 'purchase-contact-qr', copy.contact);
+        await expectNoOverflow(page, 'medal-dialog');
+        await page.keyboard.press('Escape');
+        await expect(gallery).toBeHidden();
+        await expect(medal).toBeFocused();
         expect(downloads).toEqual([]);
 
         await page.getByTestId('mode-poster').click();
         await expect(page.getByTestId('purchase-frame')).toHaveCount(0);
+        await expect(page.getByTestId('medal-frame')).toHaveCount(0);
         await downloadPoster(page, surface.mobile);
         expect(downloads).toHaveLength(1);
         await expectNoOverflow(page);
@@ -240,6 +266,25 @@ test('opens frame ordering while the map is loading or unavailable', async ({ co
     await expectQr(page, 'purchase-contact-qr', labels.zh.contact);
     await page.getByTestId('purchase-dialog-close').click();
     await expect(page.getByTestId('purchase-frame')).toBeFocused();
+});
+
+test('keeps the medal button between the frame and the toolbar on a short phone screen', async ({ context, page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await context.addCookies([{ name: 'tracebloom_locale', value: 'en', url: baseURL }]);
+    await openStudio(page);
+    await page.getByTestId('mode-frame').click();
+    const medal = page.getByTestId('medal-frame');
+    await expect(page.getByTestId('frame-webgl-canvas')).toBeVisible();
+    const canvasBox = (await page.getByTestId('frame-webgl-canvas').boundingBox())!;
+    const medalBox = (await medal.boundingBox())!;
+    const dockBox = (await page.getByTestId('mobile-tools').boundingBox())!;
+    expect(canvasBox.y + canvasBox.height).toBeLessThanOrEqual(medalBox.y);
+    expect(medalBox.y + medalBox.height).toBeLessThanOrEqual(dockBox.y);
+    await medal.click();
+    await expectNoOverflow(page, 'medal-dialog');
+    await expect(page.getByTestId('purchase-contact-qr')).toBeInViewport({ ratio: 1 });
+    await page.getByTestId('medal-dialog-close').click();
+    await expect(medal).toBeFocused();
 });
 
 test('keeps the English language and About controls separate at 320 pixels', async ({ context, page }) => {

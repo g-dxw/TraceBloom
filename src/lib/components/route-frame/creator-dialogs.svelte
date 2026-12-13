@@ -4,19 +4,28 @@
     import { _, locale } from 'svelte-i18n';
     import { Button } from '$lib/components/ui/button';
     import * as Dialog from '$lib/components/ui/dialog';
+    import * as Tabs from '$lib/components/ui/tabs';
 
     interface Props {
         purchaseOpen?: boolean;
+        medalOpen?: boolean;
         aboutOpen?: boolean;
     }
 
-    let { purchaseOpen = $bindable(false), aboutOpen = $bindable(false) }: Props = $props();
+    let { purchaseOpen = $bindable(false), medalOpen = $bindable(false), aboutOpen = $bindable(false) }: Props = $props();
     const instanceId = $props.id();
     const purchaseDescriptionId = `creator-purchase-description-${instanceId}`;
+    const medalDescriptionId = `creator-medal-description-${instanceId}`;
+    const medalFrames = ['chongqing', 'alpine', 'unboxing', 'assembly'];
+    const medalImagePath = `${base}/route-frame/creator/medal-frames`;
     const aboutDescriptionId = `creator-about-description-${instanceId}`;
     const supportHeadingId = `creator-support-heading-${instanceId}`;
     const language = $derived($locale === 'zh' ? 'zh-CN' : 'en');
 </script>
+
+{#snippet contactQr()}
+    <img src={`${base}/route-frame/creator/wechat-contact-qr.png`} width="660" height="660" alt={$_('route-frame-purchase-contact-alt')} data-testid="purchase-contact-qr" decoding="async" />
+{/snippet}
 
 <Dialog.Root bind:open={purchaseOpen}>
     <Dialog.Content class="creator-dialog creator-purchase-dialog" data-testid="purchase-dialog" aria-describedby={purchaseDescriptionId} lang={language}>
@@ -39,9 +48,46 @@
                 </div>
             </div>
             <figure class="creator-qr contact-qr">
-                <img src={`${base}/route-frame/creator/wechat-contact-qr.png`} width="660" height="660" alt={$_('route-frame-purchase-contact-alt')} data-testid="purchase-contact-qr" decoding="async" />
+                {@render contactQr()}
                 <figcaption>{$_('route-frame-purchase-contact-caption')}</figcaption>
             </figure>
+        </div>
+    </Dialog.Content>
+</Dialog.Root>
+
+<Dialog.Root bind:open={medalOpen}>
+    <Dialog.Content class="creator-dialog creator-medal-dialog" data-testid="medal-dialog" aria-describedby={medalDescriptionId} lang={language}>
+        <header class="creator-dialog-header">
+            <Dialog.Title>{$_('route-frame-medal-title')}</Dialog.Title>
+            <Dialog.Close>
+                {#snippet child({ props })}
+                    <Button {...props} variant="ghost" size="icon" class="creator-dialog-close" data-testid="medal-dialog-close" aria-label={$_('route-frame-creator-dialog-close')}><X size={20} aria-hidden="true" /></Button>
+                {/snippet}
+            </Dialog.Close>
+        </header>
+        <div class="creator-dialog-body medal-body">
+            <Tabs.Root value={medalFrames[0]} class="medal-gallery">
+                <Tabs.List class="medal-thumbnails" aria-label={$_('route-frame-medal-examples')}>
+                    {#each medalFrames as frame}
+                        <Tabs.Trigger value={frame} class="medal-thumbnail">
+                            <img src={`${medalImagePath}/${frame}.webp`} alt="" decoding="async" />
+                            {$_(`route-frame-medal-${frame}`)}
+                        </Tabs.Trigger>
+                    {/each}
+                </Tabs.List>
+                {#each medalFrames as frame}
+                    <Tabs.Content value={frame} class="medal-preview">
+                        <img src={`${medalImagePath}/${frame}.webp`} alt={$_(`route-frame-medal-${frame}-alt`)} decoding="async" />
+                    </Tabs.Content>
+                {/each}
+                <div class="medal-contact">
+                    <div>
+                        <h3><MessageCircle size={17} aria-hidden="true" />{$_('route-frame-medal-contact')}</h3>
+                        <p id={medalDescriptionId}>{$_('route-frame-medal-contact-note')}</p>
+                    </div>
+                    {@render contactQr()}
+                </div>
+            </Tabs.Root>
         </div>
     </Dialog.Content>
 </Dialog.Root>
@@ -100,6 +146,20 @@
     .creator-qr img { display: block; width: 100%; height: auto; object-fit: contain; border-radius: 12px; background: white; }
     .contact-qr { max-width: 300px; }
     .creator-qr figcaption { margin-top: 12px; color: var(--ui-muted-foreground); font-size: 12px; line-height: 1.6; text-align: center; }
+    :global([data-slot='dialog-content'].creator-medal-dialog) { width: min(1020px, calc(100vw - 32px)); max-width: 1020px; }
+    .medal-body :global(.medal-gallery) { display: grid; grid-template-columns: minmax(0, 1fr) 264px; gap: 20px 24px; }
+    .medal-body :global(.medal-preview) { position: relative; grid-area: 1 / 1 / 3 / 2; overflow: hidden; border-radius: 12px; background: #f3f0ec; }
+    .medal-body :global(.medal-preview img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .medal-body :global(.medal-thumbnails) { grid-column: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; width: 100%; height: auto; padding: 0; background: transparent; }
+    .medal-body :global(.medal-thumbnail) { flex-direction: column; gap: 6px; height: auto; padding: 0; border: 0; color: var(--ui-muted-foreground); font-size: 13px; box-shadow: none; }
+    .medal-body :global(.medal-thumbnail img) { width: 100%; aspect-ratio: 7 / 6; object-fit: cover; border-radius: 9px; }
+    .medal-body :global(.medal-thumbnail:hover), .medal-body :global(.medal-thumbnail[aria-selected='true']) { color: var(--ui-primary-text); }
+    .medal-body :global(.medal-thumbnail[aria-selected='true'] img) { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+    .medal-contact { grid-column: 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--ui-border); padding-top: 16px; }
+    .medal-contact h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; font-weight: 600; }
+    .medal-contact h3 :global(svg) { flex-shrink: 0; color: var(--ui-primary-text); }
+    .medal-contact p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; color: var(--ui-muted-foreground); }
+    .medal-contact img { flex: none; width: 132px; height: auto; }
     .author-identity { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
     .author-monogram { display: grid; place-items: center; flex: 0 0 52px; width: 52px; height: 52px; border: 1px solid var(--ui-border); border-radius: 15px; color: var(--ui-primary-text); background: var(--ui-primary-soft); font-size: 24px; font-weight: 600; }
     .author-identity h3 { font-size: 19px; }
@@ -117,14 +177,36 @@
     .support-intro h3 { display: flex; align-items: center; gap: 8px; }
     .support-intro h3 :global(svg) { color: var(--ui-primary-text); }
     .support-qr { max-width: 256px; }
+    @media (min-width: 701px) and (max-height: 680px) {
+        .medal-body { padding-block: 16px; }
+        .medal-body :global(.medal-thumbnail img) { aspect-ratio: 5 / 3; }
+        .medal-contact { padding-top: 10px; }
+        .medal-contact img { width: 112px; }
+    }
+    @media (max-width: 700px) {
+        :global([data-slot='dialog-content'].creator-medal-dialog) { max-width: 600px; }
+        .medal-body { padding: 16px; }
+        .medal-body :global(.medal-gallery) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(180px, min(84vw, 46dvh)) auto auto; gap: 16px; height: 100%; }
+        .medal-body :global(.medal-preview) { grid-area: 1 / 1; }
+        .medal-body :global(.medal-thumbnails) { grid-column: 1; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+        .medal-body :global(.medal-thumbnail) { font-size: 12px; }
+        .medal-body :global(.medal-thumbnail img) { aspect-ratio: 5 / 4; }
+        .medal-contact { grid-column: 1; padding-top: 10px; }
+        .medal-contact img { width: 112px; }
+    }
     @media (max-width: 520px) {
         .creator-dialog-header { gap: 12px; padding: 14px 12px 12px 20px; }
         .creator-dialog-header :global([data-slot='dialog-title']) { font-size: 19px; }
-        .creator-dialog-body { padding: 20px; }
+        .creator-dialog-body:not(.medal-body) { padding: 20px; }
         .creator-links { grid-template-columns: 1fr; gap: 10px; }
         .creator-links a { min-height: 64px; }
         .creator-support { grid-template-columns: 1fr; gap: 20px; }
         .contact-qr { max-width: 280px; }
+    }
+    @media (max-width: 360px) {
+        .medal-body :global(.medal-gallery) { gap: 12px; }
+        .medal-body :global(.medal-thumbnail) { font-size: 11px; }
+        .medal-contact img { width: 100px; }
     }
     @media (prefers-reduced-motion: reduce) { .creator-links a { transition: none; } }
 </style>
