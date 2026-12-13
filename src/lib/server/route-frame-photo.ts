@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { detectImageMimeFromBytes, is2buluPhotoHost } from '$lib/route-frame/track-photos';
+import { isRouteFrameClient } from './route-frame-client';
 
 export const ROUTE_FRAME_PHOTO_TIMEOUT_MS = 15_000;
 export const ROUTE_FRAME_PHOTO_MAX_BYTES = 15 * 1024 * 1024;
@@ -166,7 +167,7 @@ async function assertPublicDnsResolution(hostname: string, dnsLookup: PhotoDnsLo
 }
 
 /**
- * Same-origin bounded raster proxy strictly for 2bulu media URLs (*.2bulu.com).
+ * Bounded raster proxy for the web editor and WeChat miniapp, strictly for 2bulu media URLs.
  * Validates Origin/Sec-Fetch-Site, host allowlist, redirect targets + DNS public IP,
  * byte limit, timeout, and raster image magic bytes.
  */
@@ -174,8 +175,7 @@ export async function serveRouteFramePhoto(options: RouteFramePhotoRequest): Pro
     const { request, url, head = false, dnsLookup = defaultDnsLookup } = options;
     const signal = options.signal ?? request.signal;
 
-    const origin = request.headers.get('origin');
-    if ((origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
+    if (!isRouteFrameClient(request, url)) {
         return errorResponse(403, 'photo_proxy_forbidden', head);
     }
 

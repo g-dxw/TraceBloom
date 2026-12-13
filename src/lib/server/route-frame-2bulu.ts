@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { env } from '$env/dynamic/private';
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { parse2buluTrackLink } from '$lib/route-frame/2bulu-link';
+import { isRouteFrameClient } from './route-frame-client';
 
 const MAX_REQUEST_BYTES = 8_192;
 const MAX_GPX_BYTES = 20 * 1024 * 1024;
@@ -144,8 +145,7 @@ export async function serveRouteFrame2bulu(
     importer = import2buluTrack,
 ): Promise<Response> {
     const headers = { 'cache-control': 'private, no-store' };
-    const origin = event.request.headers.get('origin');
-    if ((origin && origin !== event.url.origin) || event.request.headers.get('sec-fetch-site') === 'cross-site') {
+    if (!isRouteFrameClient(event.request, event.url)) {
         return json({ code: 'invalid_url' }, { status: 403, headers });
     }
     if (!event.request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {

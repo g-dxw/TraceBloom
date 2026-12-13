@@ -185,6 +185,19 @@ describe('2bulu import HTTP handler', () => {
         expect(importer).toHaveBeenCalledWith(link, expect.any(AbortSignal));
     });
 
+    it('allows a WeChat import only from the project frame with a compatible origin', async () => {
+        const importer = vi.fn().mockResolvedValue(track);
+        const headers = {
+            'sec-fetch-site': 'cross-site', origin: 'https://servicewechat.com',
+            referer: 'https://servicewechat.com/wx5fd72b1d3256119b/devtools/page-frame.html',
+        };
+        const accepted = await serveRouteFrame2bulu(event({ url: link }, headers), importer);
+        expect(accepted.status).toBe(200);
+        const rejected = await serveRouteFrame2bulu(event({ url: link }, { ...headers, origin: 'https://other.test' }), importer);
+        expect(rejected.status).toBe(403);
+        expect(importer).toHaveBeenCalledTimes(1);
+    });
+
     it('rejects cross-site, oversized, malformed and non-JSON requests before downloading', async () => {
         const importer = vi.fn();
         const cases = [

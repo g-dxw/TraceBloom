@@ -72,6 +72,27 @@ describe('route-frame 2bulu photo proxy validation', () => {
 });
 
 describe('serveRouteFramePhoto', () => {
+    it.each(['devtools', '0', '17'])('accepts the TraceBloom WeChat frame for version %s', async version => {
+        const req = makeRequest('https://files.2bulu.com/p.jpg', {
+            'sec-fetch-site': 'cross-site',
+            referer: `https://servicewechat.com/wx5fd72b1d3256119b/${version}/page-frame.html`,
+        });
+        const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JPEG_BYTES));
+        const res = await serveRouteFramePhoto({ ...req, fetch: fetcher, dnsLookup: publicDns });
+        expect(res.status).toBe(200);
+    });
+
+    it.each([
+        'https://servicewechat.com/wx0000000000000000/devtools/page-frame.html',
+        'https://servicewechat.com.example/wx5fd72b1d3256119b/0/page-frame.html',
+        'https://servicewechat.com/wx5fd72b1d3256119b/0/page-frame.html/other',
+    ])('rejects a different WeChat client or frame at %s', async referer => {
+        const req = makeRequest('https://files.2bulu.com/p.jpg', { 'sec-fetch-site': 'cross-site', referer });
+        const fetcher = vi.fn<typeof fetch>();
+        expect((await serveRouteFramePhoto({ ...req, fetch: fetcher, dnsLookup: publicDns })).status).toBe(403);
+        expect(fetcher).not.toHaveBeenCalled();
+    });
+
     it('blocks cross-origin and cross-site requests', async () => {
         const fetcher = vi.fn<typeof fetch>();
         const crossOrigin = makeRequest('https://down-files.2bulu.com/f/d1?downParams=a', {
